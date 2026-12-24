@@ -564,7 +564,7 @@ def test_coordinate_widget_accepts_real_qt_drag_and_drop_events(qtbot) -> None:
 
 def test_buttons_pinned_bottom_outside_scroll_and_score_follows_coordinates(qtbot) -> None:
     editor = make_editor(qtbot)
-    editor.resize(380, 520)
+    editor.resize(380, 400)
     editor.show()
     qtbot.waitUntil(lambda: editor.width() > 0)
     QApplication.processEvents()
@@ -667,6 +667,71 @@ def test_attribute_name_labels_remain_visible_without_horizontal_scroll(qtbot) -
             assert label.isVisible() is True
             assert label.width() > 0, f"hidden/zero-width label for {event_type}.{name}"
         assert editor.scroll_area.horizontalScrollBar().maximum() == 0
+
+
+def test_attribute_labels_share_row_with_inputs_and_input_left_edges_align(qtbot) -> None:
+    editor = make_editor(qtbot)
+    editor.resize(430, 620)
+    editor.show()
+    qtbot.waitUntil(lambda: editor.width() > 0)
+    QApplication.processEvents()
+    for event_type in ("pass", "shot"):
+        index = editor.event_type_combo.findData(event_type)
+        assert index >= 0
+        editor.event_type_combo.setCurrentIndex(index)
+        QApplication.processEvents()
+        QApplication.processEvents()
+        input_lefts: list[int] = []
+        for name in editor.field_names_visible():
+            label = editor.field_label_widget(name)
+            container = editor._field_containers[name]
+            label_top = label.mapTo(editor.form_container, QPoint(0, 0)).y()
+            label_bottom = label_top + label.height()
+            container_top = container.mapTo(editor.form_container, QPoint(0, 0)).y()
+            container_bottom = container_top + container.height()
+            assert label_top < container_bottom, f"{event_type}.{name} label below input"
+            assert container_top < label_bottom, f"{event_type}.{name} label above input"
+            pair = editor.coordinate_widget(name)
+            coordinate_list = editor.coordinate_list_widget(name)
+            if pair is not None:
+                control = pair.x_edit
+            elif coordinate_list is not None:
+                row_edits = coordinate_list.findChildren(QLineEdit)
+                control = row_edits[0] if row_edits else coordinate_list.add_button
+            else:
+                control = editor.field_widget(name)
+                assert control is not None
+            input_lefts.append(control.mapTo(editor.form_container, QPoint(0, 0)).x())
+        assert len(set(input_lefts)) == 1
+        assert editor.scroll_area.horizontalScrollBar().maximum() == 0
+
+
+def test_value_combo_fields_share_width_and_right_edge_with_long_team_names(qtbot) -> None:
+    editor = make_editor(qtbot)
+    editor.resize(430, 620)
+    editor.show()
+    qtbot.waitUntil(lambda: editor.width() > 0)
+    editor.set_team_labels(
+        {"1": "Manchester United Football Club", "2": "Real Madrid Club de Futbol"}
+    )
+    editor.start_new_event(context=frame_context(), event_type="pass")
+    QApplication.processEvents()
+    widths: list[int] = []
+    lefts: list[int] = []
+    rights: list[int] = []
+    policy = QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    for name in ("half", "team", "score"):
+        widget = editor.field_widget(name)
+        assert isinstance(widget, QComboBox)
+        assert widget.sizeAdjustPolicy() == policy
+        left = widget.mapTo(editor.form_container, QPoint(0, 0)).x()
+        widths.append(widget.width())
+        lefts.append(left)
+        rights.append(left + widget.width())
+    assert len(set(widths)) == 1
+    assert len(set(lefts)) == 1
+    assert len(set(rights)) == 1
+    assert editor.scroll_area.horizontalScrollBar().maximum() == 0
 
 
 def test_prepare_next_event_after_save_keeps_team_and_prefills_from_to_player(qtbot) -> None:

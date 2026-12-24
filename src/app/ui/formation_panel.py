@@ -19,6 +19,7 @@ from app.formation import (
     FormationTeamDisplay,
     formation_click_positions,
 )
+from app.ui.responsive import scaled_px
 
 FORMATION_CARD_MIN_HEIGHT = 232
 FORMATION_PANEL_MIN_HEIGHT = 252
@@ -26,6 +27,10 @@ FORMATION_SOURCE_CROPS: dict[str, tuple[int, int, int, int]] = {
     "rendered": (33, 33, 532, 824),
     "png": (34, 34, 531, 820),
 }
+FORMATION_CARD_ASPECT_RATIO = max(
+    crop_width / crop_height
+    for _crop_x, _crop_y, crop_width, crop_height in FORMATION_SOURCE_CROPS.values()
+)
 
 
 class _FormationImageLabel(QLabel):
@@ -53,8 +58,10 @@ class FormationCard(QFrame):
         self._player_points: list[tuple[str, float, float]] = []
         self.setObjectName("formationCard")
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setMinimumWidth(120)
-        self.setMinimumHeight(FORMATION_CARD_MIN_HEIGHT)
+        self.setMinimumWidth(max(120, scaled_px(120, self)))
+        self.setMinimumHeight(
+            max(FORMATION_CARD_MIN_HEIGHT, scaled_px(FORMATION_CARD_MIN_HEIGHT, self))
+        )
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         layout = QVBoxLayout(self)
@@ -246,11 +253,18 @@ class FormationPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("formationPanel")
-        self.setMinimumHeight(FORMATION_PANEL_MIN_HEIGHT)
+        self.setMinimumHeight(
+            max(FORMATION_PANEL_MIN_HEIGHT, scaled_px(FORMATION_PANEL_MIN_HEIGHT, self))
+        )
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(3)
+        layout.setContentsMargins(
+            scaled_px(4, self, minimum=0),
+            scaled_px(4, self, minimum=0),
+            scaled_px(4, self, minimum=0),
+            scaled_px(4, self, minimum=0),
+        )
+        layout.setSpacing(scaled_px(3, self, minimum=2))
 
         self.formation_separator = QFrame(self)
         self.formation_separator.setFrameShape(QFrame.Shape.HLine)
@@ -259,7 +273,7 @@ class FormationPanel(QWidget):
 
         cards_layout = QHBoxLayout()
         cards_layout.setContentsMargins(0, 0, 0, 0)
-        cards_layout.setSpacing(4)
+        cards_layout.setSpacing(scaled_px(4, self, minimum=2))
         self._cards_layout = cards_layout
         self._half = 1
         self.team1_card = FormationCard("1", self)
@@ -286,6 +300,21 @@ class FormationPanel(QWidget):
         if self._half == 2:
             return (self.team2_card, self.team1_card)
         return (self.team1_card, self.team2_card)
+
+    def preferred_aspect_width(self) -> int:
+        margins = self.layout().contentsMargins()
+        separator_height = self.formation_separator.sizeHint().height()
+        card_height = (
+            self.height()
+            - margins.top()
+            - margins.bottom()
+            - separator_height
+            - self.layout().spacing()
+        )
+        if card_height <= 0:
+            card_height = max(FORMATION_CARD_MIN_HEIGHT, scaled_px(FORMATION_CARD_MIN_HEIGHT, self))
+        card_width = max(1, int(round(card_height * FORMATION_CARD_ASPECT_RATIO)))
+        return card_width * 2 + margins.left() + margins.right() + self._cards_layout.spacing()
 
     def set_half(self, half: int) -> None:
         normalized = 2 if half == 2 else 1

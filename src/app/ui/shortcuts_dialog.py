@@ -24,6 +24,7 @@ from app.core.shortcuts import (
     normalize_bindings,
     validate_shortcut_bindings,
 )
+from app.ui.responsive import fit_dialog_size, scaled_px
 
 __all__ = ["SHORTCUT_GROUPS", "ShortcutBookDialog", "ShortcutCaptureButton"]
 
@@ -121,7 +122,7 @@ class ShortcutBookDialog(QDialog):
     def __init__(self, parent=None, bindings: dict[str, tuple[str, ...]] | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Keyboard Shortcuts")
-        self.resize(640, 700)
+        fit_dialog_size(self, 640, 700, minimum_width=560, minimum_height=520)
         self._rows = tuple(SHORTCUT_SPECS)
         self._row_for_key = {spec.key: index for index, spec in enumerate(self._rows)}
         self._draft = normalize_bindings(default_bindings() if bindings is None else bindings)
@@ -154,7 +155,7 @@ class ShortcutBookDialog(QDialog):
             self.table.setItem(row_index, 1, shortcut_item)
             self.table.setItem(row_index, 2, action_item)
             button = ShortcutCaptureButton(self._display_for_key(spec.key), self.table)
-            button.setMinimumWidth(170)
+            button.setMinimumWidth(max(170, scaled_px(170, self)))
             button.clicked.connect(
                 lambda _checked=False, key=spec.key: self._select_row_for_key(key)
             )

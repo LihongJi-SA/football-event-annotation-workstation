@@ -7,7 +7,7 @@ def read_video(path: str, fps: int = 24):
     if native_fps <= 0:
         native_fps = fps
     skip = max(1, int(native_fps // fps))
-    actual_fps = native_fps / skip
+    actual_fps = int(native_fps / skip)
     frames = []
     frame_count = 0
     while True:

@@ -689,37 +689,88 @@ def clip_output_paths(project_root: str | Path, stem: str) -> dict[str, Path]:
     }
 
 
+def _remove_empty_dir(path: Path) -> bool:
+    try:
+        path.rmdir()
+    except OSError:
+        return False
+    return True
+
+
+def _prune_empty_processing_dirs(root: Path, directory: Path) -> None:
+    processing_root = processing_dir(root).resolve()
+    try:
+        current = directory.resolve()
+        current.relative_to(processing_root)
+    except (OSError, ValueError):
+        return
+    while True:
+        if not _remove_empty_dir(current):
+            return
+        if current == processing_root:
+            return
+        current = current.parent
+
+
+def _prune_empty_clip_dirs(clip_dir: Path) -> None:
+    removable = {"clips", PROCESSING_RELATIVE_DIR.name, *HALF_NAMES.values()}
+    current = clip_dir
+    while current.name in removable:
+        if not _remove_empty_dir(current):
+            return
+        current = current.parent
+
+
 def remove_clip_outputs(project_root: str | Path, stem: str) -> None:
-    for path in clip_output_paths(project_root, stem).values():
+    paths = clip_output_paths(project_root, stem)
+    for path in paths.values():
         try:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+    _prune_empty_processing_dirs(Path(project_root), paths["raw"].parent)
+
+
+def remove_clip_data_outputs(project_root: str | Path, stem: str) -> None:
+    paths = clip_output_paths(project_root, stem)
+    for key in ("raw_data", "processed_data"):
+        try:
+            paths[key].unlink(missing_ok=True)
+        except OSError:
+            pass
+    _prune_empty_processing_dirs(Path(project_root), paths["raw"].parent)
 
 
 def remove_clip_file(root: Path, clip: dict[str, Any]) -> None:
     clip_rel = clip.get("clip_rel")
     if not isinstance(clip_rel, str) or not clip_rel:
         return
+    clip_path = _resolve_path(root, clip_rel)
     try:
-        _resolve_path(root, clip_rel).unlink(missing_ok=True)
+        clip_path.unlink(missing_ok=True)
     except OSError:
         pass
+    _prune_empty_processing_dirs(root, clip_path.parent)
 
 
 def remove_annotated_output(root: Path, clip: dict[str, Any]) -> None:
     stem = clip.get("stem")
     if not isinstance(stem, str) or not stem:
         return
+    annotated = clip_output_paths(root, stem)["annotated"]
     try:
-        clip_output_paths(root, stem)["annotated"].unlink(missing_ok=True)
+        annotated.unlink(missing_ok=True)
     except OSError:
         pass
+    _prune_empty_processing_dirs(root, annotated.parent)
 
 
 def remove_completed_clip_media(root: Path, clip: dict[str, Any]) -> None:
     remove_clip_file(root, clip)
     remove_annotated_output(root, clip)
+    stem = clip.get("stem")
+    if isinstance(stem, str) and stem:
+        remove_clip_data_outputs(root, stem)
 
 
 def annotation_paths(project_root: str | Path, half: int) -> tuple[Path, Path]:
@@ -879,10 +930,17 @@ def load_manifest(project_root: str | Path) -> dict[str, Any]:
     path = manifest_path(project_root)
     if not path.is_file():
         return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
+    raw: Any = None
+    for attempt in range(3):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            if attempt == 2:
+                return {}
+            time.sleep(0.01)
     return raw if isinstance(raw, dict) else {}
 
 
@@ -1006,6 +1064,7 @@ def _cleanup_stale_clip_files(clip_dir: Path, current_names: set[str]) -> None:
                 stale.unlink()
             except OSError:
                 pass
+    _prune_empty_clip_dirs(clip_dir)
 
 
 def split_half_clips(
@@ -1028,7 +1087,8 @@ def split_half_clips(
     runner = run_ffmpeg_fn or _run_ffmpeg
     duration_value = duration_fn(source) if duration is None else float(duration)
     boundaries = clip_boundaries_with(duration_value, keyframes_fn(source), clip_seconds)
-    clip_dir.mkdir(parents=True, exist_ok=True)
+    if create_clips:
+        clip_dir.mkdir(parents=True, exist_ok=True)
     skipped = skip_names or set()
     clips: list[ClipSpec] = []
     for index in range(len(boundaries) - 1):
@@ -1726,6 +1786,12 @@ def process_live_project(
             for entry in prepared.get("clips", []):
                 if isinstance(entry, dict) and entry.get("status") in CLIP_DONE_STATUSES:
                     remove_completed_clip_media(root, entry)
+        for half_name in HALF_NAMES.values():
+            clip_dir = processing_dir(root) / half_name / "clips"
+            _prune_empty_processing_dirs(root, clip_dir)
+            _prune_empty_processing_dirs(root, clip_dir.parent)
+        _prune_empty_processing_dirs(root, outputs_dir(root))
+        _prune_empty_processing_dirs(root, processing_dir(root))
 
     def complete_clip(half: int, clip: dict[str, Any]) -> None:
         nonlocal completed_this_run, failed_clips
@@ -2038,6 +2104,7 @@ def process_live_project(
                 "--no_tracking",
                 "--no_teams",
                 "--save_json",
+                "--no_data_json",
                 "--output_dir",
                 str(outputs_dir(root)),
                 "--skip_existing",
@@ -2248,6 +2315,8 @@ def process_live_project(
         cpu_job.close()
         for worker in workers:
             slot.detach(worker["process"])
+        if cancel.is_set():
+            cancelled = True
         if not cancelled:
             for worker in workers:
                 lines = worker["lines"]

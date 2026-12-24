@@ -4,6 +4,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QWidget
 
+from app.ui.responsive import scaled_px
 from app.video.decoder import DecodedFrame
 
 RectTuple = tuple[float, float, float, float]
@@ -96,7 +97,10 @@ class VideoCanvas(QWidget):
         self._image: QImage | None = None
         self._placeholder = "Open a match video to begin."
         self._overlay_widget: QWidget | None = None
-        self.setMinimumSize(320, 180)
+        self.setMinimumSize(
+            max(320, scaled_px(320, self)),
+            max(180, scaled_px(180, self)),
+        )
         self.setAutoFillBackground(False)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 

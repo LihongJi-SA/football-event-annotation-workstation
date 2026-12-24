@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from app.annotation.event_model import EventRecord
 from app.annotation.schema import EventSchema, SchemaField
 from app.annotation.validation import format_field_value
+from app.ui.responsive import scaled_px
 
 EVENT_ID_ROLE = Qt.ItemDataRole.UserRole
 COUNT_COLUMN = 0
@@ -95,8 +96,8 @@ class EventTableWidget(QTableWidget):
         self.setAlternatingRowColors(True)
         self.verticalHeader().setVisible(False)
         self.setSortingEnabled(False)
-        self.setMinimumHeight(84)
-        self.setMaximumHeight(160)
+        self.setMinimumHeight(max(84, scaled_px(84, self)))
+        self.setMaximumHeight(max(160, scaled_px(160, self)))
         header = self.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -206,6 +207,16 @@ class EventTableWidget(QTableWidget):
     def scroll_to_top(self) -> None:
         self.scrollToTop()
         self.verticalScrollBar().setValue(0)
+
+    def set_relative_height(self, available_height: int, ratio: float = 0.16) -> int:
+        if available_height <= 0:
+            return self.height()
+        minimum = max(84, scaled_px(84, self))
+        maximum = max(160, scaled_px(160, self))
+        target = max(minimum, min(maximum, int(round(available_height * ratio))))
+        if self.minimumHeight() != target or self.maximumHeight() != target:
+            self.setFixedHeight(target)
+        return target
 
     def _populate(self) -> None:
         previous = self._syncing

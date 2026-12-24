@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.responsive import fit_dialog_size, scaled_px
+
 
 class MacPathsDialog(QDialog):
     loadProjectRoot = Signal(str)
@@ -24,16 +26,18 @@ class MacPathsDialog(QDialog):
         self.setObjectName("MacPathsDialog")
         self.setWindowTitle("Project Folder")
         self.setModal(False)
-        self.resize(620, 140)
+        fit_dialog_size(self, 620, 140, minimum_width=480, minimum_height=120)
         self._build_ui()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(6)
+        margin = scaled_px(10, self, minimum=6)
+        spacing = scaled_px(6, self, minimum=4)
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setSpacing(spacing)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(spacing)
+        grid.setVerticalSpacing(spacing)
         self.project_root_edit = QLineEdit(self)
         self.project_root_edit.setObjectName("project_root_edit")
         self.project_root_edit.setPlaceholderText("Path to project folder")

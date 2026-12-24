@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 from app.core.logging import setup_logging
 from app.core.paths import APP_ICON_PATH, DEFAULT_DATA_DIR
 from app.main_window import MainWindow
+from app.ui.responsive import apply_app_stylesheet
 
 
 def _build_argument_parser() -> argparse.ArgumentParser:
@@ -47,6 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif font.pixelSize() > 0:
         font.setPixelSize(font.pixelSize() + 1)
     app.setFont(font)
+    apply_app_stylesheet(app)
     app.setApplicationName("Football Event Annotation Workstation")
     app_icon = QIcon(str(APP_ICON_PATH))
     app.setWindowIcon(app_icon)

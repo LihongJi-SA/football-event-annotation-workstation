@@ -490,6 +490,7 @@ def test_match_queue_dialog_sorts_headers_and_cancels_from_context_menu(
     manager = MatchQueueManager(controller, config_factory=lambda: config)
     dialog = MatchQueueDialog(manager, library)
     qtbot.addWidget(dialog)
+    dialog.resize(1040, 680)
     dialog.show()
     try:
         assert dialog.table.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu

@@ -127,6 +127,11 @@ from app.ui.formation_panel import FormationPanel
 from app.ui.history_dialog import HistoryDialog
 from app.ui.mac_paths_dialog import MacPathsDialog
 from app.ui.match_queue_dialog import MatchQueueDialog
+from app.ui.responsive import (
+    apply_app_stylesheet,
+    scaled_margins,
+    scaled_px,
+)
 from app.ui.shortcuts_dialog import ShortcutBookDialog
 from app.ui.status_history_dialog import (
     StatusHistoryDialog,
@@ -146,6 +151,12 @@ SPEED_OPTIONS = ("0.25x", "0.5x", "1x", "2x", "4x")
 DEFAULT_AUTOSAVE_INTERVAL_MINUTES = 5
 TRANSPORT_LEFT_MARGIN = 10
 EVENT_EDITOR_MAX_HEIGHT = 440
+EVENT_EDITOR_MIN_MAX_HEIGHT = 280
+EVENT_EDITOR_HEIGHT_RATIO = 0.49
+EVENT_TABLE_HEIGHT_RATIO = 0.16
+DEFAULT_RIGHT_PANEL_RATIO = 0.24
+MIN_RIGHT_PANEL_WIDTH = 250
+MIN_VIDEO_WIDTH = 200
 ANCHOR_TOOLTIP = (
     "Anchor = match clock time at the start of the current video (video time 00:00).\n"
     "Enter MM:SS, optionally negative — for example 00:00 for the first half, 45:00 for "
@@ -165,6 +176,7 @@ class MainWindow(QMainWindow):
         mac_mode: bool = False,
     ) -> None:
         super().__init__()
+        apply_app_stylesheet()
         self.mac_mode = bool(mac_mode)
         self.match_library_root = (
             Path(match_library_root)
@@ -222,7 +234,16 @@ class MainWindow(QMainWindow):
         self._pending_live_detection_path: str | None = None
         self._latest_device_metrics: DeviceMetrics | None = None
         self._latest_processing_fps: float | None = None
-        self._last_splitter_sizes: list[int] = [1020, 380]
+        self._last_splitter_sizes: list[int] = [
+            int(round(1400 * (1.0 - DEFAULT_RIGHT_PANEL_RATIO))),
+            int(round(1400 * DEFAULT_RIGHT_PANEL_RATIO)),
+        ]
+        self._splitter_ratio = DEFAULT_RIGHT_PANEL_RATIO
+        self._editor_min_width = 0
+        self._responsive_timer = QTimer(self)
+        self._responsive_timer.setSingleShot(True)
+        self._responsive_timer.setInterval(0)
+        self._responsive_timer.timeout.connect(self._apply_responsive_layout)
         self._workspace_save_timer = QTimer(self)
         self._workspace_save_timer.setSingleShot(True)
         self._workspace_save_timer.setInterval(800)
@@ -271,6 +292,7 @@ class MainWindow(QMainWindow):
         self._ambiguity_handled = False
 
         self._build_ui()
+        self._refresh_editor_min_width()
         self.match_queue_manager: MatchQueueManager | None = None
         if not self.mac_mode:
             self.match_queue_manager = MatchQueueManager(
@@ -538,7 +560,7 @@ class MainWindow(QMainWindow):
         self.fps_limit_spin.setValue(max(1, min(240, default_sampling_fps)))
         self.fps_limit_spin.setSuffix(" fps")
         self.fps_limit_spin.setKeyboardTracking(False)
-        self.fps_limit_spin.setMinimumWidth(80)
+        self.fps_limit_spin.setMinimumWidth(max(80, scaled_px(80, self)))
         self.fps_limit_spin.setToolTip(
             "Integer sampling FPS limit passed to the reference pipeline (--fps) on the next "
             "Process Match run"
@@ -673,8 +695,11 @@ class MainWindow(QMainWindow):
 
         central = QWidget(self)
         root = QVBoxLayout(central)
-        root.setContentsMargins(4, 4, 4, 4)
-        root.setSpacing(4)
+        root_margins = scaled_margins(4, 4, 4, 4, self)
+        root.setContentsMargins(
+            root_margins.left(), root_margins.top(), root_margins.right(), root_margins.bottom()
+        )
+        root.setSpacing(scaled_px(4, self, minimum=2))
 
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal, central)
         self.main_splitter.setChildrenCollapsible(False)
@@ -682,7 +707,7 @@ class MainWindow(QMainWindow):
         video_column = QWidget(self.main_splitter)
         video_layout = QVBoxLayout(video_column)
         video_layout.setContentsMargins(0, 0, 0, 0)
-        video_layout.setSpacing(4)
+        video_layout.setSpacing(scaled_px(4, self, minimum=2))
 
         self.video_canvas = VideoCanvas(video_column)
         self.video_canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -691,7 +716,7 @@ class MainWindow(QMainWindow):
 
         table_controls = QHBoxLayout()
         table_controls.setContentsMargins(0, 0, 0, 0)
-        table_controls.setSpacing(4)
+        table_controls.setSpacing(scaled_px(4, self, minimum=2))
         table_controls.addStretch(1)
         self.sort_by_frame_button = QPushButton("Sort by Frame", video_column)
         self.sort_by_frame_button.setToolTip(
@@ -707,12 +732,11 @@ class MainWindow(QMainWindow):
         self.right_panel = QWidget(self.main_splitter)
         right_layout = QVBoxLayout(self.right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(4)
+        right_layout.setSpacing(scaled_px(4, self, minimum=2))
 
         self.formation_panel = FormationPanel(self.right_panel)
         right_layout.addWidget(self.formation_panel, 1)
         self.event_editor = EventEditorWidget(self._schema, self._templates, self.right_panel)
-        self.event_editor.setMinimumWidth(320)
         self.event_editor.setMaximumHeight(EVENT_EDITOR_MAX_HEIGHT)
         right_layout.addWidget(self.event_editor, 1)
         self.navigation_panel = self._build_navigation_panel(self.right_panel)
@@ -722,17 +746,21 @@ class MainWindow(QMainWindow):
         self.main_splitter.addWidget(self.right_panel)
         self.main_splitter.setStretchFactor(0, 1)
         self.main_splitter.setStretchFactor(1, 0)
-        self.main_splitter.setSizes([1020, 380])
+        right_initial = max(
+            int(round(1400 * DEFAULT_RIGHT_PANEL_RATIO)),
+            scaled_px(MIN_RIGHT_PANEL_WIDTH, self),
+        )
+        self.main_splitter.setSizes([max(1, 1400 - right_initial), right_initial])
         root.addWidget(self.main_splitter, 1)
 
         panel = QWidget(central)
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
-        panel_layout.setSpacing(2)
+        panel_layout.setSpacing(scaled_px(2, self, minimum=1))
 
         transport = QHBoxLayout()
         transport.setContentsMargins(TRANSPORT_LEFT_MARGIN, 0, 0, 0)
-        transport.setSpacing(4)
+        transport.setSpacing(scaled_px(4, self, minimum=2))
 
         self.match_time_label = QLabel("00:00", panel)
         match_font = self.match_time_label.font()
@@ -740,7 +768,11 @@ class MainWindow(QMainWindow):
         match_font.setBold(True)
         self.match_time_label.setFont(match_font)
         self.match_time_label.setFixedWidth(
-            max(84, self.match_time_label.fontMetrics().horizontalAdvance("88:88") + 8)
+            max(
+                scaled_px(84, self),
+                self.match_time_label.fontMetrics().horizontalAdvance("88:88")
+                + max(8, scaled_px(8, self, minimum=4)),
+            )
         )
         self.match_time_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -753,11 +785,12 @@ class MainWindow(QMainWindow):
                 self.half_label.fontMetrics().horizontalAdvance("Half 1"),
                 self.half_label.fontMetrics().horizontalAdvance("Half 2"),
             )
-            + 4
+            + max(4, scaled_px(4, self, minimum=2))
         )
         self.frame_label = QLabel("Frame -", panel)
         self.frame_label.setFixedWidth(
-            self.frame_label.fontMetrics().horizontalAdvance("Frame 9999999") + 8
+            self.frame_label.fontMetrics().horizontalAdvance("Frame 9999999")
+            + max(8, scaled_px(8, self, minimum=4))
         )
         self.frame_label.setToolTip("Zero-based decoded frame index")
 
@@ -767,7 +800,7 @@ class MainWindow(QMainWindow):
         self.speed_combo.setToolTip("Playback speed")
 
         self.timeline_widget = TimelineWidget(panel)
-        self.timeline_widget.setMinimumWidth(220)
+        self.timeline_widget.setMinimumWidth(max(200, scaled_px(220, self)))
         self.timeline_widget.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
@@ -779,13 +812,14 @@ class MainWindow(QMainWindow):
                 play_metrics.horizontalAdvance("Play"),
                 play_metrics.horizontalAdvance("Pause"),
             )
-            + 24
+            + max(24, scaled_px(28, self, minimum=24))
         )
         self.play_button.setToolTip("Play or pause playback")
 
         self.frame_nav_edit = QLineEdit(panel)
         self.frame_nav_edit.setFixedWidth(
-            self.frame_nav_edit.fontMetrics().horizontalAdvance("9999999") + 18
+            self.frame_nav_edit.fontMetrics().horizontalAdvance("9999999")
+            + max(18, scaled_px(20, self, minimum=16))
         )
         self.frame_nav_edit.setToolTip(
             "Enter a zero-based frame number and press Enter or Go to navigate"
@@ -795,7 +829,11 @@ class MainWindow(QMainWindow):
         self.match_time_nav_edit = QLineEdit(panel)
         self.match_time_nav_edit.setPlaceholderText("MM:SS")
         self.match_time_nav_edit.setFixedWidth(
-            max(72, self.match_time_nav_edit.fontMetrics().horizontalAdvance("88:88") + 18)
+            max(
+                scaled_px(72, self, minimum=64),
+                self.match_time_nav_edit.fontMetrics().horizontalAdvance("88:88")
+                + max(18, scaled_px(20, self, minimum=16)),
+            )
         )
         self.match_time_nav_edit.setToolTip(
             "Enter a match time (MM:SS) in the current half and press Enter or Go to navigate"
@@ -813,12 +851,12 @@ class MainWindow(QMainWindow):
         timeline_column.addWidget(self.timeline_widget)
         navigation_inputs_row = QHBoxLayout()
         navigation_inputs_row.setContentsMargins(0, 0, 0, 0)
-        navigation_inputs_row.setSpacing(4)
+        navigation_inputs_row.setSpacing(scaled_px(4, self, minimum=2))
         navigation_inputs_row.addStretch(1)
         navigation_inputs_row.addWidget(QLabel("Frame:", panel))
         navigation_inputs_row.addWidget(self.frame_nav_edit)
         navigation_inputs_row.addWidget(self.frame_nav_go_button)
-        navigation_inputs_row.addSpacing(12)
+        navigation_inputs_row.addSpacing(scaled_px(12, self, minimum=8))
         navigation_inputs_row.addWidget(QLabel("Match time:", panel))
         navigation_inputs_row.addWidget(self.match_time_nav_edit)
         navigation_inputs_row.addWidget(self.match_time_nav_go_button)
@@ -846,8 +884,9 @@ class MainWindow(QMainWindow):
     def _build_navigation_panel(self, parent: QWidget) -> QWidget:
         panel = QWidget(parent)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(3)
+        margins = scaled_margins(4, 4, 4, 4, panel)
+        layout.setContentsMargins(margins.left(), margins.top(), margins.right(), margins.bottom())
+        layout.setSpacing(scaled_px(3, panel, minimum=2))
 
         self.navigation_separator = QFrame(panel)
         self.navigation_separator.setFrameShape(QFrame.Shape.HLine)
@@ -855,19 +894,20 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.navigation_separator)
 
         control_row = QHBoxLayout()
-        control_row.setSpacing(4)
+        control_row.setSpacing(scaled_px(4, panel, minimum=2))
         control_row.addWidget(QLabel("Half:", panel))
         self.half_combo = QComboBox(panel)
         self.half_combo.addItems(["1", "2"])
         self.half_combo.setToolTip("Match half used for match-clock mapping")
         control_row.addWidget(self.half_combo)
-        control_row.addSpacing(6)
+        control_row.addSpacing(scaled_px(6, panel, minimum=4))
         self.anchor_label = QLabel("Anchor:", panel)
         self.anchor_label.setToolTip(ANCHOR_TOOLTIP)
         control_row.addWidget(self.anchor_label)
         self.anchor_edit = QLineEdit(panel)
-        self.anchor_edit.setMinimumWidth(64)
-        self.anchor_edit.setMaximumWidth(80)
+        anchor_min = max(56, scaled_px(64, panel))
+        self.anchor_edit.setMinimumWidth(anchor_min)
+        self.anchor_edit.setMaximumWidth(max(anchor_min + 16, scaled_px(80, panel)))
         self.anchor_edit.setToolTip(ANCHOR_TOOLTIP)
         control_row.addWidget(self.anchor_edit)
         control_row.addStretch(1)
@@ -1750,6 +1790,9 @@ class MainWindow(QMainWindow):
             restored_sizes = [int(splitter_sizes[0]), int(splitter_sizes[1])]
             self.main_splitter.setSizes(restored_sizes)
             self._last_splitter_sizes = restored_sizes
+            restored_total = sum(restored_sizes)
+            if restored_total > 0:
+                self._splitter_ratio = restored_sizes[1] / restored_total
             QTimer.singleShot(0, self._fit_video_column_to_canvas)
         if isinstance(editor_visible, bool):
             self.editor_toggle_action.setChecked(editor_visible)
@@ -4142,9 +4185,16 @@ class MainWindow(QMainWindow):
             sizes = self.main_splitter.sizes()
             if len(sizes) == 2 and all(size > 0 for size in sizes):
                 self._last_splitter_sizes = list(sizes)
+                total = sizes[0] + sizes[1]
+                if total > 0:
+                    self._splitter_ratio = sizes[1] / total
         self.right_panel.setVisible(visible)
         if visible and self._last_splitter_sizes:
             self.main_splitter.setSizes(list(self._last_splitter_sizes))
+            total = sum(self._last_splitter_sizes)
+            if total > 0:
+                self._splitter_ratio = self._last_splitter_sizes[1] / total
+            self._schedule_responsive_layout()
         self._schedule_workspace_save()
 
     @Slot(int, int)
@@ -4153,36 +4203,118 @@ class MainWindow(QMainWindow):
             sizes = self.main_splitter.sizes()
             if len(sizes) == 2 and all(size > 0 for size in sizes):
                 self._last_splitter_sizes = list(sizes)
+                total = sizes[0] + sizes[1]
+                if total > 0:
+                    self._splitter_ratio = sizes[1] / total
         self._schedule_workspace_save()
 
-    def _video_aspect_ratio(self) -> float:
-        metadata = self._metadata
-        if metadata is not None and metadata.width > 0 and metadata.height > 0:
-            return float(metadata.width) / float(metadata.height)
-        return 16.0 / 9.0
+    def _refresh_editor_min_width(self) -> int:
+        content_width = max(
+            scaled_px(MIN_RIGHT_PANEL_WIDTH, self),
+            self.event_editor.minimum_content_width(),
+        )
+        self._editor_min_width = content_width
+        self.event_editor.setMinimumWidth(content_width)
+        return content_width
+
+    def _minimum_right_panel_width(self) -> int:
+        if self._editor_min_width <= 0:
+            self._refresh_editor_min_width()
+        return max(
+            scaled_px(MIN_RIGHT_PANEL_WIDTH, self),
+            self._editor_min_width,
+            self.formation_panel.minimumSizeHint().width(),
+            self.formation_panel.preferred_aspect_width(),
+        )
+
+    def _update_adaptive_sizes(self) -> None:
+        window_height = max(self.height(), 1)
+        editor_max = min(
+            EVENT_EDITOR_MAX_HEIGHT,
+            max(
+                scaled_px(EVENT_EDITOR_MIN_MAX_HEIGHT, self, minimum=240),
+                int(round(window_height * EVENT_EDITOR_HEIGHT_RATIO)),
+            ),
+        )
+        if self.event_editor.maximumHeight() != editor_max:
+            self.event_editor.setMaximumHeight(editor_max)
+        splitter_height = self.main_splitter.height()
+        if splitter_height > 0:
+            self.event_table.set_relative_height(splitter_height, ratio=EVENT_TABLE_HEIGHT_RATIO)
+
+    def _apply_splitter_ratio(self) -> None:
+        if not self.editor_toggle_action.isChecked() or not self.right_panel.isVisible():
+            return
+        total = self.main_splitter.width()
+        if total <= 0:
+            return
+        minimum_right = self._minimum_right_panel_width()
+        minimum_video = min(
+            max(scaled_px(MIN_VIDEO_WIDTH, self), 1),
+            max(total - minimum_right, 0),
+        )
+        right_width = int(round(total * self._splitter_ratio))
+        right_width = max(right_width, minimum_right)
+        right_width = min(right_width, max(total - minimum_video, minimum_right))
+        video_width = total - right_width
+        if video_width <= 0 or right_width <= 0:
+            return
+        current = self.main_splitter.sizes()
+        if (
+            len(current) == 2
+            and abs(current[0] - video_width) <= 1
+            and abs(current[1] - right_width) <= 1
+        ):
+            return
+        self.main_splitter.setSizes([video_width, right_width])
+        self._last_splitter_sizes = [video_width, right_width]
+
+    def _schedule_responsive_layout(self) -> None:
+        if self._closing:
+            return
+        if not self._responsive_timer.isActive():
+            self._responsive_timer.start()
+
+    @Slot()
+    def _apply_responsive_layout(self) -> None:
+        if self._closing or not self.isVisible():
+            return
+        self._update_adaptive_sizes()
+        self._apply_splitter_ratio()
+        QTimer.singleShot(0, self._fit_video_column_to_canvas)
 
     def _fit_video_column_to_canvas(self) -> None:
         if self._closing:
             return
         if not self.editor_toggle_action.isChecked() or not self.right_panel.isVisible():
             return
-        canvas_height = self.video_canvas.height()
-        if canvas_height <= 0:
-            return
+        self._update_adaptive_sizes()
         sizes = self.main_splitter.sizes()
         if len(sizes) != 2 or sizes[0] <= 0 or sizes[1] <= 0:
             return
-        fit_width = int(canvas_height * self._video_aspect_ratio())
-        if fit_width <= 0 or sizes[0] <= fit_width:
-            return
         total = sizes[0] + sizes[1]
-        minimum_right = max(320, self.right_panel.minimumSizeHint().width())
-        right_width = max(total - fit_width, minimum_right)
+        minimum_right = max(
+            self._minimum_right_panel_width(),
+            self.right_panel.minimumSizeHint().width(),
+        )
+        maximum_right = max(
+            minimum_right,
+            total - max(scaled_px(MIN_VIDEO_WIDTH, self), 1),
+        )
+        right_width = min(
+            max(self.formation_panel.preferred_aspect_width(), minimum_right),
+            maximum_right,
+        )
         video_width = total - right_width
-        if video_width <= 0 or video_width >= sizes[0]:
+        if video_width <= 0 or right_width <= 0:
+            return
+        if video_width == sizes[0] and right_width == sizes[1]:
+            self._last_splitter_sizes = [video_width, right_width]
+            self._splitter_ratio = right_width / total
             return
         self.main_splitter.setSizes([video_width, right_width])
         self._last_splitter_sizes = [video_width, right_width]
+        self._splitter_ratio = right_width / total
 
     @Slot(object, object)
     def _on_ambiguity_requested(self, candidates: object, local_pos: object) -> None:
@@ -4255,12 +4387,17 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        QTimer.singleShot(0, self._fit_video_column_to_canvas)
+        self._schedule_responsive_layout()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.isVisible():
+            self._schedule_responsive_layout()
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange and self.isVisible():
-            QTimer.singleShot(0, self._fit_video_column_to_canvas)
+            self._schedule_responsive_layout()
 
     def closeEvent(self, event) -> None:
         self._closing = True

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from app.formation import POSITION_CODES
 from app.project_config import TEAM_IDS
+from app.ui.responsive import fit_dialog_size, scaled_px
 
 
 class _NoWheelComboBox(QComboBox):
@@ -37,7 +38,7 @@ class ConfigDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Project Config")
-        self.resize(820, 620)
+        fit_dialog_size(self, 820, 620, minimum_width=640, minimum_height=440)
         self._config: dict = {}
         self._config_path: Path | None = None
         self._loaded = False
@@ -124,7 +125,7 @@ class ConfigDialog(QDialog):
             table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             table.verticalHeader().setVisible(False)
             table.horizontalHeader().setStretchLastSection(True)
-            table.setColumnWidth(0, 120)
+            table.setColumnWidth(0, max(120, scaled_px(120, self)))
             page_layout.addWidget(table, 1)
             row_buttons = QHBoxLayout()
             add_button = QPushButton("Add Player", page)

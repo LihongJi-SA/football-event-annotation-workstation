@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.history.history_repository import HistoryRecord
+from app.ui.responsive import fit_dialog_size
 
 
 def _format_timestamp(value: str) -> str:
@@ -39,7 +40,7 @@ class HistoryDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Operation History")
-        self.resize(860, 460)
+        fit_dialog_size(self, 860, 460, minimum_width=680, minimum_height=360)
 
         layout = QVBoxLayout(self)
         self.info_label = QLabel(

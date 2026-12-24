@@ -5,13 +5,15 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
     QDropEvent,
+    QFontMetrics,
+    QPainter,
     QPalette,
 )
 from PySide6.QtWidgets import (
@@ -46,28 +48,29 @@ from app.detection.coordinate_service import (
     DetectionPayloadError,
     parse_detection_payload,
 )
+from app.ui.responsive import scaled_font, scaled_margins, scaled_px
 from app.video.time_mapping import format_clock
 
-_INVALID_STYLE = "border: 1px solid #ef4444;"
+_INVALID_STYLE = "border: 1px solid #ef4444; border-radius: 6px;"
 _ALIGN_HIGHLIGHT_BACKGROUND = QColor("#fffdd0")
 _ALIGN_HIGHLIGHT_TEXT = QColor("#111827")
 ALIGN_HIGHLIGHT_MS = 1500
 ALIGN_HIGHLIGHT_FADE_MS = 400
 ALIGN_HIGHLIGHT_FADE_INTERVAL_MS = 16
 _PAIR_DEFAULT_STYLE = (
-    "QFrame#CoordinatePairWidget { border: 2px solid transparent; border-radius: 3px; }"
+    "QFrame#CoordinatePairWidget { border: 2px solid transparent; border-radius: 6px; }"
 )
 _PAIR_INVALID_STYLE = (
-    "QFrame#CoordinatePairWidget { border: 2px solid #ef4444; border-radius: 3px; }"
+    "QFrame#CoordinatePairWidget { border: 2px solid #ef4444; border-radius: 6px; }"
 )
-_PAIR_DRAG_STYLE = "QFrame#CoordinatePairWidget { border: 2px solid #38bdf8; border-radius: 3px; }"
+_PAIR_DRAG_STYLE = "QFrame#CoordinatePairWidget { border: 2px solid #38bdf8; border-radius: 6px; }"
 _LIST_DEFAULT_STYLE = (
-    "QFrame#CoordinateListWidget { border: 2px solid transparent; border-radius: 3px; }"
+    "QFrame#CoordinateListWidget { border: 2px solid transparent; border-radius: 6px; }"
 )
 _LIST_INVALID_STYLE = (
-    "QFrame#CoordinateListWidget { border: 2px solid #ef4444; border-radius: 3px; }"
+    "QFrame#CoordinateListWidget { border: 2px solid #ef4444; border-radius: 6px; }"
 )
-_LIST_DRAG_STYLE = "QFrame#CoordinateListWidget { border: 2px solid #38bdf8; border-radius: 3px; }"
+_LIST_DRAG_STYLE = "QFrame#CoordinateListWidget { border: 2px solid #38bdf8; border-radius: 6px; }"
 _SOURCE_TEXT = {
     "video": "auto · video",
     "detection": "auto · detection",
@@ -77,47 +80,82 @@ _SOURCE_TEXT = {
 _COORDINATE_WIDTH_SAMPLE = "105.123456"
 
 
-class _ShrinkableLabel(QLabel):
-    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
-        super().__init__(text, parent)
-        self._stable_width: int | None = None
+class _SourceBadgeLabel(QLabel):
+    def __init__(self, width: int, height: int, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._source_text = ""
+        self._fixed_size = QSize(max(1, int(width)), max(1, int(height)))
+        self.setFixedSize(self._fixed_size)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-    def set_stable_width(self, width: int) -> None:
-        self._stable_width = max(0, int(width))
-        self.updateGeometry()
+    def set_source_text(self, text: str) -> None:
+        self._source_text = str(text)
+        self.setToolTip(
+            f"Field source: {self._source_text}; "
+            "automatic values can be filled from video or detections"
+        )
+        self.update()
+
+    def source_text(self) -> str:
+        return self._source_text
 
     def sizeHint(self) -> QSize:
-        hint = super().sizeHint()
-        if self._stable_width is not None:
-            return QSize(self._stable_width, hint.height())
-        return hint
+        return QSize(self._fixed_size)
 
     def minimumSizeHint(self) -> QSize:
-        hint = super().minimumSizeHint()
-        return QSize(0, hint.height())
+        return QSize(self._fixed_size)
+
+    def paintEvent(self, event) -> None:
+        color = _source_badge_color(self._source_text)
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            diameter = max(3, min(self.width(), self.height()) - 2)
+            left = (self.width() - diameter) // 2
+            top = (self.height() - diameter) // 2
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(left, top, diameter, diameter)
+        finally:
+            painter.end()
+
+
+def _source_badge_color(source_text: str) -> QColor:
+    if "manual" in source_text:
+        return QColor("#f59e0b")
+    if "detection" in source_text:
+        return QColor("#38bdf8")
+    if "derived" in source_text:
+        return QColor("#a78bfa")
+    if "video" in source_text:
+        return QColor("#94a3b8")
+    return QColor("#64748b")
 
 
 def _configure_coordinate_edit(edit: QLineEdit) -> None:
-    width = max(88, edit.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + 20)
+    edit.ensurePolished()
+    padding = max(18, scaled_px(20, edit, minimum=14))
+    width = max(
+        scaled_px(88, edit, minimum=76),
+        edit.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + padding,
+    )
     edit.setFixedWidth(width)
 
 
 def _configure_scalar_width(widget: QWidget) -> None:
     widget.ensurePolished()
-    width = max(110, widget.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + 20)
+    padding = max(18, scaled_px(20, widget, minimum=14))
+    width = max(
+        scaled_px(110, widget, minimum=96),
+        widget.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + padding,
+    )
     widget.setFixedWidth(width)
 
 
-def _badge_candidate_texts(source: str) -> tuple[str, ...]:
-    base = _SOURCE_TEXT.get(source, source)
-    if source in {"video", "detection"}:
-        return (
-            base,
-            "manual *",
-            _SOURCE_TEXT["detection"],
-            f"{base} (manual override)",
-        )
-    return (base, "manual *")
+def _configure_scalar_combo(combo: QComboBox) -> None:
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(1)
+    _configure_scalar_width(combo)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,17 +187,15 @@ class CoordinatePairWidget(QFrame):
         self.setAcceptDrops(True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(QLabel(x_label, self))
+        layout.setSpacing(scaled_px(4, self, minimum=2))
         self.x_edit = QLineEdit(self)
-        self.x_edit.setPlaceholderText("x")
+        self.x_edit.setPlaceholderText(x_label or "x")
         self.x_edit.setAcceptDrops(False)
         _configure_coordinate_edit(self.x_edit)
         self.x_edit.setToolTip("Pitch x coordinate in metres (type or drop a detection box)")
         layout.addWidget(self.x_edit)
-        layout.addWidget(QLabel(y_label, self))
         self.y_edit = QLineEdit(self)
-        self.y_edit.setPlaceholderText("y")
+        self.y_edit.setPlaceholderText(y_label or "y")
         self.y_edit.setAcceptDrops(False)
         _configure_coordinate_edit(self.y_edit)
         self.y_edit.setToolTip("Pitch y coordinate in metres (type or drop a detection box)")
@@ -286,11 +322,11 @@ class CoordinateListWidget(QFrame):
         self.setAcceptDrops(True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(4)
+        outer.setSpacing(scaled_px(4, self, minimum=2))
         self.rows_container = QWidget(self)
         self.rows_layout = QVBoxLayout(self.rows_container)
         self.rows_layout.setContentsMargins(0, 0, 0, 0)
-        self.rows_layout.setSpacing(3)
+        self.rows_layout.setSpacing(scaled_px(3, self, minimum=2))
         outer.addWidget(self.rows_container)
         self.empty_label = QLabel("No entries yet.", self)
         self.empty_label.setStyleSheet("color: #64748b;")
@@ -314,15 +350,13 @@ class CoordinateListWidget(QFrame):
         row_widget = QWidget(self.rows_container)
         layout = QHBoxLayout(row_widget)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        layout.addWidget(QLabel("x", row_widget))
+        layout.setSpacing(scaled_px(4, row_widget, minimum=2))
         x_edit = QLineEdit(row_widget)
         x_edit.setPlaceholderText("x")
         x_edit.setAcceptDrops(False)
         _configure_coordinate_edit(x_edit)
         x_edit.setToolTip("Pitch x coordinate in metres")
         layout.addWidget(x_edit)
-        layout.addWidget(QLabel("y", row_widget))
         y_edit = QLineEdit(row_widget)
         y_edit.setPlaceholderText("y")
         y_edit.setAcceptDrops(False)
@@ -525,8 +559,12 @@ class EventEditorWidget(QWidget):
         self._coordinate_list_widgets: dict[str, CoordinateListWidget] = {}
         self._name_labels: dict[str, QLabel] = {}
         self._badge_labels: dict[str, QLabel] = {}
+        self._label_widgets: dict[str, QWidget] = {}
         self._error_labels: dict[str, QLabel] = {}
         self._field_containers: dict[str, QWidget] = {}
+        self._label_column_width = 0
+        self._field_column_min_width = 0
+        self._syncing_label_column = False
         self._manual_fields: set[str] = set()
         self._auto_filled_fields: set[str] = set()
         self._player_fill_target: str | None = None
@@ -554,8 +592,9 @@ class EventEditorWidget(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(6)
+        margins = scaled_margins(4, 4, 4, 4, self)
+        layout.setContentsMargins(margins.left(), margins.top(), margins.right(), margins.bottom())
+        layout.setSpacing(scaled_px(6, self, minimum=4))
 
         title = QLabel("Event editor", self)
         title_font = title.font()
@@ -564,6 +603,7 @@ class EventEditorWidget(QWidget):
         layout.addWidget(title)
 
         type_row = QHBoxLayout()
+        type_row.setSpacing(scaled_px(6, self, minimum=4))
         type_row.addWidget(QLabel("Event type:", self))
         self.event_type_combo = QComboBox(self)
         self.event_type_combo.setToolTip("Event type selects the active template for new drafts")
@@ -577,27 +617,23 @@ class EventEditorWidget(QWidget):
         self.form_container = QWidget(self.scroll_area)
         self.form_container_layout = QVBoxLayout(self.form_container)
         self.form_container_layout.setContentsMargins(0, 0, 0, 0)
-        self.form_container_layout.setSpacing(6)
+        self.form_container_layout.setSpacing(scaled_px(4, self, minimum=3))
         self.form_container_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        self.core_form_layout = QFormLayout()
-        self.core_form_layout.setContentsMargins(0, 2, 0, 2)
-        self.core_form_layout.setSpacing(6)
-        self.core_form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.form_layout = QFormLayout()
-        self.form_layout.setContentsMargins(0, 2, 0, 2)
-        self.form_layout.setSpacing(6)
-        self.form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self._label_column_width = self._preferred_label_column_width()
+        self.core_form_layout = self._create_form_layout()
+        self.form_layout = self._create_form_layout()
         self.form_container_layout.addLayout(self.core_form_layout)
         self.form_container_layout.addLayout(self.form_layout)
 
         self.scroll_area.setWidget(self.form_container)
+        self.scroll_area.viewport().installEventFilter(self)
         self.scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self.scroll_area, 1)
 
         self.action_buttons_widget = QWidget(self)
         buttons = QHBoxLayout(self.action_buttons_widget)
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(2)
+        buttons.setSpacing(scaled_px(3, self, minimum=2))
         self.save_button = QPushButton("Save event", self.action_buttons_widget)
         self.save_button.setToolTip("Validate and save this event (Ctrl+S)")
         self.save_button.setMinimumWidth(1)
@@ -618,6 +654,81 @@ class EventEditorWidget(QWidget):
         buttons.addWidget(self.jump_forward_button)
         buttons.addStretch(1)
         layout.addWidget(self.action_buttons_widget)
+
+    def _create_form_layout(self) -> QFormLayout:
+        form_layout = QFormLayout()
+        vertical_margin = scaled_px(1, self, minimum=0)
+        form_layout.setContentsMargins(0, vertical_margin, 0, vertical_margin)
+        form_layout.setHorizontalSpacing(scaled_px(4, self, minimum=3))
+        form_layout.setVerticalSpacing(scaled_px(4, self, minimum=3))
+        form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        return form_layout
+
+    def _label_font(self):
+        return scaled_font(self.font(), 0.9)
+
+    def _preferred_label_column_width(self) -> int:
+        metrics = QFontMetrics(self._label_font())
+        widest = max(
+            (
+                metrics.horizontalAdvance(field.label)
+                for field in self._schema.fields
+                if field.label
+            ),
+            default=0,
+        )
+        gap = scaled_px(2, self, minimum=1)
+        badge = scaled_px(8, self, minimum=6)
+        needed = widest + gap + badge + scaled_px(2, self, minimum=1)
+        return min(needed, scaled_px(152, self, minimum=80))
+
+    def _sync_label_column_width(self) -> None:
+        if (
+            self._syncing_label_column
+            or not self._label_widgets
+            or self._field_column_min_width <= 0
+        ):
+            return
+        scroll_width = self.scroll_area.width()
+        if scroll_width <= 0:
+            return
+        scrollbar_width = self.scroll_area.verticalScrollBar().sizeHint().width()
+        spacing = self.core_form_layout.horizontalSpacing()
+        available = scroll_width - scrollbar_width - spacing - self._field_column_min_width
+        gap = scaled_px(2, self, minimum=1)
+        badge = scaled_px(8, self, minimum=6)
+        minimum_width = badge + gap + scaled_px(8, self, minimum=4)
+        preferred = self._preferred_label_column_width()
+        target = max(minimum_width, min(preferred, available))
+        if target == self._label_column_width:
+            return
+        self._syncing_label_column = True
+        try:
+            self._label_column_width = target
+            for label_widget in self._label_widgets.values():
+                label_widget.setFixedWidth(target)
+            self.form_container_layout.invalidate()
+            self.form_container.updateGeometry()
+        finally:
+            self._syncing_label_column = False
+
+    def eventFilter(self, watched, event) -> bool:
+        if (
+            watched is self.scroll_area.viewport()
+            and event.type() == QEvent.Type.Resize
+            and not self._syncing_label_column
+        ):
+            self._sync_label_column_width()
+        return super().eventFilter(watched, event)
+
+    def minimum_content_width(self) -> int:
+        form_width = self.form_container.minimumSizeHint().width()
+        scrollbar_width = self.scroll_area.verticalScrollBar().sizeHint().width()
+        margins = self.layout().contentsMargins()
+        return form_width + scrollbar_width + margins.left() + margins.right()
 
     def _populate_event_types(self) -> None:
         self._updating = True
@@ -646,8 +757,10 @@ class EventEditorWidget(QWidget):
         self._coordinate_list_widgets.clear()
         self._name_labels.clear()
         self._badge_labels.clear()
+        self._label_widgets.clear()
         self._error_labels.clear()
         self._field_containers.clear()
+        self._field_column_min_width = 0
 
     def _component_format(self, component_name: str, value: Any) -> str:
         component = self._schema.fields_by_name.get(component_name)
@@ -702,6 +815,21 @@ class EventEditorWidget(QWidget):
         ):
             for template_field in fields:
                 previous_focus = self._add_form_field(target_layout, template_field, previous_focus)
+        field_min_width = 0
+        for template_field in visible_fields:
+            widget = self.field_widget(template_field.name)
+            if widget is None:
+                continue
+            field_min_width = max(
+                field_min_width,
+                min(
+                    widget.maximumWidth(),
+                    max(widget.minimumWidth(), widget.minimumSizeHint().width()),
+                ),
+            )
+        self._field_column_min_width = field_min_width
+        self._sync_label_column_width()
+        QTimer.singleShot(0, self._sync_label_column_width)
         self.scroll_area.verticalScrollBar().setValue(0)
         self._update_badges()
         self._apply_enabled_state()
@@ -715,31 +843,37 @@ class EventEditorWidget(QWidget):
         name = template_field.name
         schema_field = self._schema.field(name)
         label_widget = QWidget(self.form_container)
-        label_widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        label_widget.setFixedWidth(self._label_column_width)
+        label_widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self._label_widgets[name] = label_widget
         label_layout = QHBoxLayout(label_widget)
         label_layout.setContentsMargins(0, 0, 0, 0)
-        label_layout.setSpacing(4)
+        label_layout.setSpacing(scaled_px(2, label_widget, minimum=1))
         name_label = QLabel(self._field_label(name, schema_field), label_widget)
-        label_layout.addWidget(name_label)
+        name_label.setFont(self._label_font())
+        name_label.setWordWrap(True)
+        name_label.setMinimumWidth(0)
+        name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        name_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        label_layout.addWidget(name_label, 1)
         self._name_labels[name] = name_label
-        badge = _ShrinkableLabel("", label_widget)
-        badge.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        badge.setStyleSheet("color: #64748b; font-size: 11px;")
-        badge.ensurePolished()
-        badge_width = max(
-            badge.fontMetrics().horizontalAdvance(candidate)
-            for candidate in _badge_candidate_texts(template_field.source)
-        )
-        badge.set_stable_width(badge_width)
+        badge_size = scaled_px(8, label_widget, minimum=6)
+        badge = _SourceBadgeLabel(badge_size, badge_size, label_widget)
         badge.setToolTip("Field source: automatic values can be filled from video or detections")
-        label_layout.addWidget(badge)
-        label_layout.addStretch(1)
+        label_layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self._badge_labels[name] = badge
 
         container = QWidget(self.form_container)
+        container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         container_layout = QVBoxLayout(container)
-        container_layout.setContentsMargins(0, 0, 0, 0)
-        container_layout.setSpacing(2)
+        coordinate_frame = schema_field.is_coordinate_pair or schema_field.is_coordinate_list
+        container_layout.setContentsMargins(
+            0 if coordinate_frame else 2,
+            0,
+            0,
+            0,
+        )
+        container_layout.setSpacing(scaled_px(2, container, minimum=1))
         if schema_field.is_coordinate_pair:
             x_name, y_name = schema_field.components
             x_field = self._schema.fields_by_name.get(x_name)
@@ -790,7 +924,8 @@ class EventEditorWidget(QWidget):
         container_layout.addWidget(widget)
         error_label = QLabel("", container)
         error_label.setWordWrap(True)
-        error_label.setStyleSheet("color: #b91c1c; font-size: 11px;")
+        error_label.setFont(scaled_font(error_label.font(), 0.9))
+        error_label.setStyleSheet("color: #b91c1c;")
         error_label.setVisible(False)
         container_layout.addWidget(error_label)
         self._error_labels[name] = error_label
@@ -813,7 +948,7 @@ class EventEditorWidget(QWidget):
             else:
                 for choice in schema_field.choices:
                     combo.addItem(self._choice_label(name, choice), choice)
-            _configure_scalar_width(combo)
+            _configure_scalar_combo(combo)
             combo.currentIndexChanged.connect(partial(self._on_scalar_changed, name))
             return combo, combo
         edit = QLineEdit(parent)
@@ -922,6 +1057,8 @@ class EventEditorWidget(QWidget):
 
     def badge_text(self, name: str) -> str:
         label = self._badge_labels.get(name)
+        if isinstance(label, _SourceBadgeLabel):
+            return label.source_text()
         return label.text() if label is not None else ""
 
     def is_busy(self) -> bool:
@@ -1360,13 +1497,13 @@ class EventEditorWidget(QWidget):
             base = _SOURCE_TEXT.get(source, source)
             if template_field.name in self._manual_fields:
                 if source in {"video", "detection"}:
-                    label.setText(f"{base} (manual override)")
+                    label.set_source_text(f"{base} (manual override)")
                 else:
-                    label.setText("manual *")
+                    label.set_source_text("manual *")
             elif template_field.name in self._auto_filled_fields:
-                label.setText(_SOURCE_TEXT["detection"])
+                label.set_source_text(_SOURCE_TEXT["detection"])
             else:
-                label.setText(base)
+                label.set_source_text(base)
 
     def _on_scalar_changed(self, name: str, *_args: Any) -> None:
         if self._updating or self._busy:

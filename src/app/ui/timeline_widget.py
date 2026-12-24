@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
 
+from app.ui.responsive import scaled_px
 from app.video.time_mapping import format_clock
 
 _H_MARGIN = 14.0
@@ -71,7 +72,7 @@ class TimelineWidget(QWidget):
         self._anchor_ms = 0
         self._processed_ranges_ms: list[tuple[int, int]] = []
         self._dragging = False
-        self.setMinimumHeight(44)
+        self.setMinimumHeight(max(44, scaled_px(44, self)))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setToolTip(

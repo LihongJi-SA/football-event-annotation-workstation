@@ -17,6 +17,7 @@ from app.annotation.templates import TemplateManager
 from app.core.paths import CONFIG_DIR
 from app.detection.coordinate_service import DETECTION_MIME_TYPE, DetectionDragPayload
 from app.main_window import APP_TITLE, MainWindow
+from app.ui.formation_panel import FORMATION_CARD_ASPECT_RATIO
 from app.ui.shortcuts_dialog import SHORTCUT_GROUPS
 from tests.test_main_window_detection import click_video, write_synthetic_detections
 
@@ -242,11 +243,12 @@ def test_navigation_panel_sits_under_editor_without_resizing_window(
     assert editor.action_buttons_widget.geometry().bottom() >= editor.height() - 6
 
     window.resize(1200, 700)
+    qtbot.wait(50)
     QApplication.processEvents()
     size_before = window.size()
     splitter_before = window.main_splitter.sizes()
     editor.event_type_combo.setCurrentIndex(editor.event_type_combo.findData("shot"))
-    QApplication.processEvents()
+    qtbot.wait(50)
     QApplication.processEvents()
     assert window.size() == size_before
     assert window.main_splitter.sizes() == splitter_before
@@ -263,24 +265,22 @@ def test_navigation_panel_sits_under_editor_without_resizing_window(
     assert navigation.isVisible() is True
 
 
-def test_fit_video_column_removes_black_side_edges_without_resizing_video_height(
-    qtbot, app_window: MainWindow
-) -> None:
+def test_fit_video_column_preserves_formation_aspect_ratio(qtbot, app_window: MainWindow) -> None:
     window = app_window
     window.resize(1600, 900)
     QApplication.processEvents()
     window.main_splitter.setSizes([1300, 300])
-    QApplication.processEvents()
-    before_sizes = window.main_splitter.sizes()
     canvas_height = window.video_canvas.height()
     assert canvas_height > 0
-    fit_width = int(canvas_height * 16 / 9)
-    assert before_sizes[0] > fit_width
     window._fit_video_column_to_canvas()
     QApplication.processEvents()
     after_sizes = window.main_splitter.sizes()
-    assert after_sizes[0] <= fit_width
-    assert after_sizes[1] > before_sizes[1]
+    panel = window.formation_panel
+    assert after_sizes[0] > 0
+    assert after_sizes[1] == pytest.approx(panel.preferred_aspect_width(), abs=1)
+    card = panel.team1_card
+    assert card.height() > 0
+    assert card.width() == pytest.approx(card.height() * FORMATION_CARD_ASPECT_RATIO, abs=2)
     assert window.video_canvas.height() == canvas_height
 
 

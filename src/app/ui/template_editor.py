@@ -28,6 +28,7 @@ from app.annotation.templates import (
     TemplateManager,
 )
 from app.annotation.validation import format_field_value, parse_field_text
+from app.ui.responsive import fit_dialog_size, scaled_px
 
 _FIELD_NAME_ROLE = Qt.ItemDataRole.UserRole
 _EVENT_TYPE_ROLE = Qt.ItemDataRole.UserRole
@@ -64,7 +65,7 @@ class TemplateEditorDialog(QDialog):
         self._selecting = False
 
         self.setWindowTitle("Event templates")
-        self.resize(1040, 620)
+        fit_dialog_size(self, 1040, 620, minimum_width=900, minimum_height=420)
 
         layout = QVBoxLayout(self)
         intro = QLabel(
@@ -80,7 +81,7 @@ class TemplateEditorDialog(QDialog):
 
         body = QHBoxLayout()
         self.template_list = QListWidget(self)
-        self.template_list.setMaximumWidth(230)
+        self.template_list.setMaximumWidth(max(230, scaled_px(230, self)))
         self.template_list.currentItemChanged.connect(self._on_list_current_changed)
         body.addWidget(self.template_list)
 
@@ -88,7 +89,7 @@ class TemplateEditorDialog(QDialog):
         header_row = QHBoxLayout()
         header_row.addWidget(QLabel("Label:", self))
         self.label_edit = QLineEdit(self)
-        self.label_edit.setMaximumWidth(240)
+        self.label_edit.setMaximumWidth(max(240, scaled_px(240, self)))
         header_row.addWidget(self.label_edit)
         self.type_label = QLabel("", self)
         self.type_label.setStyleSheet("color: #475569;")
@@ -108,13 +109,8 @@ class TemplateEditorDialog(QDialog):
         self.fields_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.fields_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.fields_table.horizontalHeader().setStretchLastSection(True)
-        self.fields_table.setColumnWidth(0, 185)
-        self.fields_table.setColumnWidth(1, 88)
-        self.fields_table.setColumnWidth(2, 74)
-        self.fields_table.setColumnWidth(3, 64)
-        self.fields_table.setColumnWidth(4, 64)
-        self.fields_table.setColumnWidth(5, 96)
-        self.fields_table.setColumnWidth(6, 120)
+        for column, width in enumerate((185, 88, 74, 64, 64, 96, 120)):
+            self.fields_table.setColumnWidth(column, max(width, scaled_px(width, self)))
         right.addWidget(self.fields_table, 1)
 
         self.error_label = QLabel("", self)

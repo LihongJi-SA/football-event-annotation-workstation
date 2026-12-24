@@ -57,6 +57,8 @@ FAKE_TRACK_SCRIPT = textwrap.dedent(
     args = sys.argv[1:]
     if "--no_video" not in args:
         raise SystemExit("--no_video is required")
+    if "--no_data_json" not in args:
+        raise SystemExit("--no_data_json is required")
     paths = args[args.index("--video_path") + 1 : args.index("--fps")]
     sampling_fps = int(args[args.index("--fps") + 1])
     out_dir = Path(args[args.index("--output_dir") + 1])
@@ -785,11 +787,17 @@ def test_process_live_project_progressive_merge_checkpoint_and_resume(
         for half_name in ("first_half", "second_half")
     ]
     for clip_dir in clip_dirs:
-        assert list(clip_dir.glob("*.mp4")) == []
+        assert clip_dir.exists() is False
     for half_name in ("first_half", "second_half"):
+        assert (root / "output" / "processing" / half_name).exists() is False
         for index in range(2):
             stem = f"{half_name}_{index:03d}"
-            assert clip_output_paths(root, stem)["annotated"].exists() is False
+            paths = clip_output_paths(root, stem)
+            assert paths["annotated"].exists() is False
+            assert paths["raw_data"].exists() is False
+            assert paths["processed_data"].exists() is False
+            assert paths["raw"].is_file()
+            assert paths["metadata"].is_file()
 
     progress.clear()
     updates.clear()
@@ -830,7 +838,7 @@ def test_process_live_project_progressive_merge_checkpoint_and_resume(
     )
     assert list(raw) == ["1", "6", "10", "61", "66", "70"]
     for clip_dir in clip_dirs:
-        assert list(clip_dir.glob("*.mp4")) == []
+        assert clip_dir.exists() is False
     assert clip_output_paths(root, "first_half_001")["annotated"].exists() is False
 
 
@@ -891,6 +899,7 @@ def test_process_live_project_skips_prepare_for_cached_pending_clip_file(
     for key in ("raw", "metadata"):
         clip_output_paths(root, "first_half_001")[key].unlink()
     clip_file = root / "output" / "processing" / "first_half" / "clips" / "first_half_001.mp4"
+    clip_file.parent.mkdir(parents=True, exist_ok=True)
     clip_file.write_bytes(b"existing-ready-clip")
 
     def fail_prepare(*_args, **_kwargs):
@@ -906,6 +915,46 @@ def test_process_live_project_skips_prepare_for_cached_pending_clip_file(
         for clip in load_manifest(root)["halves"]["first_half"]["clips"]
     )
     assert clip_file.exists() is False
+
+
+def test_remove_clip_outputs_prunes_empty_processing_dirs(tmp_path: Path) -> None:
+    root = make_match(tmp_path)
+    paths = clip_output_paths(root, "first_half_000")
+    paths["raw"].parent.mkdir(parents=True)
+    paths["raw"].write_text("{}", encoding="utf-8")
+    live_pipeline.remove_clip_outputs(root, "first_half_000")
+    assert paths["raw"].parent.exists() is False
+    assert (root / "output" / "processing").exists() is False
+
+
+def test_process_live_project_removes_legacy_data_outputs_and_empty_dirs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = make_match(tmp_path)
+    patch_live_probe(monkeypatch)
+    config = make_config(tmp_path)
+    first = process_live_project(root, active_half=1, config=config)
+    assert first.ok is True
+    for half_name in ("first_half", "second_half"):
+        for index in range(2):
+            stem = f"{half_name}_{index:03d}"
+            paths = clip_output_paths(root, stem)
+            paths["raw_data"].write_text("[]", encoding="utf-8")
+            paths["processed_data"].write_text("[]", encoding="utf-8")
+        clip_dir = root / "output" / "processing" / half_name / "clips"
+        clip_dir.mkdir(parents=True, exist_ok=True)
+    second = process_live_project(root, active_half=1, config=config)
+    assert second.ok is True
+    assert second.reused_clips == 4
+    for half_name in ("first_half", "second_half"):
+        assert (root / "output" / "processing" / half_name).exists() is False
+        for index in range(2):
+            stem = f"{half_name}_{index:03d}"
+            paths = clip_output_paths(root, stem)
+            assert paths["raw_data"].exists() is False
+            assert paths["processed_data"].exists() is False
+            assert paths["raw"].is_file()
+            assert paths["metadata"].is_file()
 
 
 def test_process_live_project_skips_deleted_processed_clips_without_remaking(
@@ -956,6 +1005,7 @@ def test_process_live_project_skips_existing_pending_clip_files(
     assert first.ok is True
     first_clips = load_manifest(root)["halves"]["first_half"]["clips"]
     pending_clip = root / "output" / "processing" / "first_half" / "clips" / "first_half_001.mp4"
+    pending_clip.parent.mkdir(parents=True, exist_ok=True)
     pending_clip.write_bytes(b"existing-clip")
     for clip in first_clips:
         if clip["stem"] == "first_half_001":

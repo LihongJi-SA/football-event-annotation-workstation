@@ -19,6 +19,7 @@ from app.formation import (
 )
 from app.main_window import MainWindow
 from app.ui.formation_panel import (
+    FORMATION_CARD_ASPECT_RATIO,
     FORMATION_CARD_MIN_HEIGHT,
     FORMATION_PANEL_MIN_HEIGHT,
     FORMATION_SOURCE_CROPS,
@@ -121,6 +122,22 @@ def test_formation_panel_sits_at_top_of_right_column_and_toggles_with_editor(
     window.editor_toggle_action.setChecked(True)
     QApplication.processEvents()
     assert panel.isVisible() is True
+
+
+def test_formation_panel_right_column_widens_for_source_aspect_ratio(
+    qtbot, app_window: MainWindow
+) -> None:
+    window = app_window
+    window.resize(1400, 900)
+    QApplication.processEvents()
+    window._fit_video_column_to_canvas()
+    QApplication.processEvents()
+    panel = window.formation_panel
+    first, second = panel.cards
+    assert first.height() > 0
+    assert first.width() == pytest.approx(first.height() * FORMATION_CARD_ASPECT_RATIO, abs=2)
+    assert first.width() == pytest.approx(second.width(), abs=1)
+    assert window.main_splitter.sizes()[1] == pytest.approx(panel.preferred_aspect_width(), abs=1)
 
 
 def test_formation_panel_loads_generated_pngs_and_switches_projects(

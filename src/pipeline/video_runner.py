@@ -35,7 +35,6 @@ def process_video(video_path, args, model: CoordinateModel):
         json_dir.mkdir(parents=True, exist_ok=True)
         with open(json_dir / f"{json_prefix}raw_coordinates.json", "w") as f:
             json.dump(coordinates, f, default=float)
-        df.to_json(json_dir / f"{json_prefix}raw_data.json", orient="records")
         with open(json_dir / f"{json_prefix}metadata.json", "w") as f:
             json.dump(
                 {
@@ -47,9 +46,11 @@ def process_video(video_path, args, model: CoordinateModel):
                 f,
                 default=str,
             )
-        processor.format_data(df).to_json(
-            json_dir / f"{json_prefix}processed_data.json", orient="records"
-        )
+        if not getattr(args, "no_data_json", False):
+            df.to_json(json_dir / f"{json_prefix}raw_data.json", orient="records")
+            processor.format_data(df).to_json(
+                json_dir / f"{json_prefix}processed_data.json", orient="records"
+            )
 
     player_coordinates = sum(
         sum(

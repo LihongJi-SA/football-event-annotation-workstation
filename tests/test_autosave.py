@@ -280,12 +280,8 @@ def test_events_csv_save_action_failure_reports_status(
 
     monkeypatch.setattr(service, "export_csv", failing_export)
     assert window.save_events_csv_now() is True
-    wait_idle(
-        qtbot,
-        window,
-        lambda: "Save failed: disk full" in window.statusBar().currentMessage(),
-    )
-    assert window._autosave_in_flight is False
+    wait_idle(qtbot, window, lambda: window._autosave_in_flight is False)
+    assert "Save failed: disk full" in window.statusBar().currentMessage()
     output = window.autosave_output_path()
     assert output is not None and output.exists() is False
 

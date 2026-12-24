@@ -37,6 +37,7 @@ from app.processing.match_queue import (
     scan_match_folders,
     sync_completed_match_folder_names,
 )
+from app.ui.responsive import fit_dialog_size, scaled_px
 
 __all__ = [
     "MATCH_QUEUE_COLUMNS",
@@ -71,37 +72,37 @@ PROGRESS_INSET_Y = 3.0
 PROGRESS_CORNER_RADIUS = 7.0
 ACTION_START_STYLESHEET = (
     "QPushButton { background-color: #16a34a; color: #ffffff; border: 1px solid #15803d; "
-    "border-radius: 4px; padding: 4px 10px; } "
+    "border-radius: 6px; padding: 4px 10px; } "
     "QPushButton:hover { background-color: #15803d; border: 1px solid #166534; } "
     "QPushButton:pressed { background-color: #166534; border: 1px solid #14532d; }"
 )
 ACTION_PAUSE_STYLESHEET = (
     "QPushButton { background-color: #f59e0b; color: #111827; border: 1px solid #d97706; "
-    "border-radius: 4px; padding: 4px 10px; } "
+    "border-radius: 6px; padding: 4px 10px; } "
     "QPushButton:hover { background-color: #fbbf24; border: 1px solid #f59e0b; } "
     "QPushButton:pressed { background-color: #d97706; border: 1px solid #b45309; }"
 )
 ACTION_CANCEL_STYLESHEET = (
     "QPushButton { background-color: #dc2626; color: #ffffff; border: 1px solid #b91c1c; "
-    "border-radius: 4px; padding: 4px 10px; } "
+    "border-radius: 6px; padding: 4px 10px; } "
     "QPushButton:hover { background-color: #b91c1c; border: 1px solid #991b1b; } "
     "QPushButton:pressed { background-color: #991b1b; border: 1px solid #7f1d1d; }"
 )
 ACTION_COMPLETED_STYLESHEET = (
     "QPushButton { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; "
-    "border-radius: 4px; padding: 4px 10px; } "
+    "border-radius: 6px; padding: 4px 10px; } "
     "QPushButton:disabled { background-color: #dcfce7; color: #166534; "
     "border: 1px solid #86efac; }"
 )
 ACTION_NO_VIDEO_STYLESHEET = (
     "QPushButton { background-color: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; "
-    "border-radius: 4px; padding: 4px 10px; } "
+    "border-radius: 6px; padding: 4px 10px; } "
     "QPushButton:disabled { background-color: #fee2e2; color: #991b1b; "
     "border: 1px solid #fca5a5; }"
 )
 ACTION_NO_REPORT_STYLESHEET = (
     "QPushButton { background-color: #fef9c3; color: #854d0e; border: 1px solid #fde047; "
-    "border-radius: 4px; padding: 4px 10px; } "
+    "border-radius: 6px; padding: 4px 10px; } "
     "QPushButton:disabled { background-color: #fef9c3; color: #854d0e; "
     "border: 1px solid #fde047; }"
 )
@@ -400,7 +401,7 @@ class MatchQueueDialog(QDialog):
         self._sort_column = 0
         self._sort_order = Qt.SortOrder.AscendingOrder
         self.setWindowTitle("Match Processing Queue")
-        self.resize(1040, 680)
+        fit_dialog_size(self, 1040, 680, minimum_width=860, minimum_height=520)
 
         layout = QVBoxLayout(self)
         self.path_label = QLabel(f"Match folder library: {self._match_root}", self)
@@ -421,16 +422,16 @@ class MatchQueueDialog(QDialog):
         header.setSortIndicatorShown(True)
         header.setSortIndicator(self._sort_column, self._sort_order)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(0, 96)
+        self.table.setColumnWidth(0, max(96, scaled_px(96, self)))
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(1, 120)
+        self.table.setColumnWidth(1, max(120, scaled_px(120, self)))
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(2, 120)
+        self.table.setColumnWidth(2, max(120, scaled_px(120, self)))
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(PROGRESS_COLUMN, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(REPORT_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(WORKERS_COLUMN, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(WORKERS_COLUMN, 84)
+        self.table.setColumnWidth(WORKERS_COLUMN, max(84, scaled_px(84, self)))
         header.setSectionResizeMode(ACTION_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
         self._mark_font = _create_mark_font(self.table.font())
         layout.addWidget(self.table, 1)
@@ -440,7 +441,7 @@ class MatchQueueDialog(QDialog):
         self.queue_summary_label = QLabel("No matches active or waiting", self.queue_group)
         queue_layout.addWidget(self.queue_summary_label)
         self.queue_list = QListWidget(self.queue_group)
-        self.queue_list.setMaximumHeight(150)
+        self.queue_list.setMaximumHeight(max(150, scaled_px(150, self)))
         self.queue_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.queue_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.queue_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -460,7 +461,7 @@ class MatchQueueDialog(QDialog):
         self.rescan_button.setToolTip("Scan the match folder library again")
         self.queue_toggle_button = QPushButton("Start Queue", self)
         self.queue_toggle_button.setToolTip("Start processing queued matches in order")
-        self.queue_toggle_button.setMinimumWidth(112)
+        self.queue_toggle_button.setMinimumWidth(max(112, scaled_px(112, self)))
         self.close_button = QPushButton("Close", self)
         buttons.addWidget(self.rescan_button)
         buttons.addWidget(self.queue_toggle_button)
@@ -611,7 +612,7 @@ class MatchQueueDialog(QDialog):
             self.table.setCellWidget(row, WORKERS_COLUMN, spin)
             self._worker_spins.append(spin)
             button = QPushButton("Start", self.table)
-            button.setMinimumWidth(96)
+            button.setMinimumWidth(max(96, scaled_px(96, self)))
             button.clicked.connect(partial(self._on_action_clicked, match))
             self.table.setCellWidget(row, ACTION_COLUMN, button)
             self._action_buttons.append(button)

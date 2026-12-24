@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from app.ui.responsive import fit_dialog_size
+
 AUTOSAVE_INTERVAL_MIN = 1
 AUTOSAVE_INTERVAL_MAX = 1440
 
@@ -29,7 +31,7 @@ class AutoSaveDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Auto-save Events CSV")
-        self.resize(460, 220)
+        fit_dialog_size(self, 460, 220, minimum_width=420, minimum_height=200)
 
         layout = QVBoxLayout(self)
         note = QLabel(

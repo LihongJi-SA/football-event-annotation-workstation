@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from app.ui.responsive import fit_dialog_size, scaled_px
+
 __all__ = [
     "STATUS_MESSAGE_COLORS",
     "StatusHistoryDialog",
@@ -147,7 +149,7 @@ class StatusHistoryDialog(QDialog):
         super().__init__(parent)
         self._log = log
         self.setWindowTitle("Status Message History")
-        self.resize(820, 460)
+        fit_dialog_size(self, 820, 460, minimum_width=640, minimum_height=360)
 
         layout = QVBoxLayout(self)
         self.info_label = QLabel(
@@ -163,8 +165,10 @@ class StatusHistoryDialog(QDialog):
         self.log_view = QTextEdit(self)
         self.log_view.setReadOnly(True)
         self.log_view.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        radius = max(4, scaled_px(6, self))
         self.log_view.setStyleSheet(
-            "QTextEdit { background-color: #111827; color: #ffffff; border: 1px solid #334155; }"
+            "QTextEdit { background-color: #111827; color: #ffffff; "
+            f"border: 1px solid #334155; border-radius: {radius}px; }}"
         )
         layout.addWidget(self.log_view, 1)
 

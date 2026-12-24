@@ -37,6 +37,11 @@ def main():
         help="also write the raw/processed coordinate JSON files",
     )
     parser.add_argument(
+        "--no_data_json",
+        action="store_true",
+        help="with --save_json, skip raw_data.json and processed_data.json",
+    )
+    parser.add_argument(
         "--output_dir",
         type=str,
         default=None,

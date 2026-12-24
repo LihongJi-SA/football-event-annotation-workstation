@@ -423,9 +423,10 @@ def test_workspace_state_restores_video_frame_timeline_editor_and_reports_missin
         assert str(reopened.detection_dataset.source_path) == str(detection_path)
         reopened.editor_toggle_action.setChecked(True)
         QApplication.processEvents()
+        QApplication.processEvents()
         sizes = reopened.main_splitter.sizes()
         assert sizes[0] > 0 and sizes[1] > 0
-        assert abs((sizes[0] / sizes[1]) - (saved_sizes[0] / saved_sizes[1])) < 0.1
+        assert sizes[1] == pytest.approx(reopened.formation_panel.preferred_aspect_width(), abs=1)
         reopened.editor_toggle_action.setChecked(False)
         QApplication.processEvents()
     finally:
