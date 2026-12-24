@@ -54,3 +54,10 @@ def isolated_shortcuts_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     path = tmp_path / "shortcuts.json"
     monkeypatch.setattr("app.main_window.SHORTCUTS_PATH", path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def isolated_match_library_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "match_queue_library.json"
+    monkeypatch.setattr("app.main_window.MATCH_LIBRARY_SETTINGS_PATH", path)
+    return path

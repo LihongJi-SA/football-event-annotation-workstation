@@ -1029,3 +1029,170 @@ def test_match_queue_dialog_start_pause_button_and_drag_reorder(qtbot, tmp_path:
         manager.shutdown()
         dialog.close()
         QApplication.processEvents()
+
+
+def test_match_queue_dialog_library_input_browse_and_path_change(
+    qtbot, monkeypatch, tmp_path: Path
+) -> None:
+    library_a = tmp_path / "library_a"
+    create_structured_match(library_a, "第1轮-甲-乙=0")
+    library_b = tmp_path / "library_b"
+    create_structured_match(library_b, "第5轮-丙-丁=0")
+    library_c = tmp_path / "library_c"
+    create_structured_match(library_c, "第2轮-戊-己=0")
+    controller = FakeProcessingController()
+    manager = MatchQueueManager(
+        controller,
+        config_factory=lambda: SimpleNamespace(sampling_fps=30, clip_seconds=30.0),
+        match_root=library_a,
+    )
+    dialog = MatchQueueDialog(manager, library_a)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    try:
+        assert dialog.library_root == library_a
+        assert dialog.library_edit.text() == str(library_a)
+        assert dialog.library_edit.isEnabled() is True
+        assert dialog.library_browse_button.isEnabled() is True
+        changes: list[str] = []
+        dialog.libraryRootChanged.connect(changes.append)
+        monkeypatch.setattr(
+            "app.ui.match_queue_dialog.QFileDialog.getExistingDirectory",
+            lambda *_args, **_kwargs: str(library_b),
+        )
+        dialog.library_browse_button.click()
+        QApplication.processEvents()
+        assert dialog.library_root == library_b
+        assert dialog.library_edit.text() == str(library_b)
+        assert dialog.table.rowCount() == 1
+        assert dialog.table.item(0, 0).text() == "第5轮"
+        assert changes == [str(library_b)]
+        assert manager.match_root == library_b
+        assert manager._state_path == library_b / MATCH_QUEUE_STATE_FILENAME
+
+        dialog.library_edit.setText(str(library_c))
+        dialog.rescan()
+        QApplication.processEvents()
+        assert dialog.library_root == library_c
+        assert dialog.table.rowCount() == 1
+        assert dialog.table.item(0, 0).text() == "第2轮"
+        assert manager.match_root == library_c
+        assert changes == [str(library_b), str(library_c)]
+
+        missing = tmp_path / "missing_library"
+        dialog.library_edit.setText(str(missing))
+        dialog.rescan()
+        QApplication.processEvents()
+        assert dialog.table.rowCount() == 0
+        assert "not found" in dialog.summary_label.text()
+        assert changes == [str(library_b), str(library_c)]
+        assert manager.match_root == library_c
+
+        dialog.library_edit.setText("   ")
+        dialog.rescan()
+        assert dialog.library_edit.text() == str(missing)
+        assert "cannot be empty" in dialog.status_label.text()
+
+        dialog.library_edit.setText(str(library_c))
+        dialog.rescan()
+        QApplication.processEvents()
+        dialog.table.cellWidget(0, ACTION_COLUMN).click()
+        QApplication.processEvents()
+        assert manager.active_match is not None
+        assert dialog.library_edit.isEnabled() is False
+        assert dialog.library_browse_button.isEnabled() is False
+        dialog._browse_library()
+        dialog.library_edit.setText(str(library_a))
+        dialog.rescan()
+        assert dialog.library_root == library_c
+        assert dialog.library_edit.text() == str(library_c)
+        assert changes == [str(library_b), str(library_c)]
+    finally:
+        manager.shutdown()
+        dialog.close()
+        QApplication.processEvents()
+
+
+def test_main_window_match_library_selection_is_saved_and_restored(
+    qtbot, monkeypatch, templates_path: Path, tmp_path: Path
+) -> None:
+    library_a = tmp_path / "library_a"
+    create_structured_match(library_a, "第1轮-甲-乙=0")
+    library_b = tmp_path / "library_b"
+    create_structured_match(library_b, "第3轮-丙-丁=0")
+    settings_path = tmp_path / "settings" / "match_queue_library.json"
+    window = MainWindow(templates_path=templates_path, match_library_settings_path=settings_path)
+    qtbot.addWidget(window)
+    window.show()
+    try:
+        window.match_queue_action.trigger()
+        QApplication.processEvents()
+        dialog = window.match_queue_dialog
+        assert dialog is not None
+        assert dialog.library_edit.text() == str(window.match_library_root)
+        monkeypatch.setattr(
+            "app.ui.match_queue_dialog.QFileDialog.getExistingDirectory",
+            lambda *_args, **_kwargs: str(library_a),
+        )
+        dialog.library_browse_button.click()
+        qtbot.waitUntil(
+            lambda: window.event_runner.pending_count() == 0 and settings_path.is_file(),
+            timeout=5000,
+        )
+        saved = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert saved == {"version": 1, "match_library_root": str(library_a)}
+        assert window.match_library_root == library_a
+        assert window.match_queue_manager is not None
+        assert window.match_queue_manager.match_root == library_a
+        assert dialog.table.rowCount() == 1
+        assert dialog.table.item(0, 0).text() == "第1轮"
+        qtbot.waitUntil(
+            lambda: "Match folder library saved" in window.statusBar().currentMessage(),
+            timeout=5000,
+        )
+
+        dialog.library_edit.setText(str(tmp_path / "missing_library"))
+        dialog.rescan()
+        QApplication.processEvents()
+        assert window.match_library_root == library_a
+        assert window.event_runner.pending_count() == 0
+        assert json.loads(settings_path.read_text(encoding="utf-8"))["match_library_root"] == str(
+            library_a
+        )
+
+        dialog.library_edit.setText(str(library_b))
+        dialog.rescan()
+        qtbot.waitUntil(
+            lambda: (
+                window.event_runner.pending_count() == 0
+                and json.loads(settings_path.read_text(encoding="utf-8"))["match_library_root"]
+                == str(library_b)
+            ),
+            timeout=5000,
+        )
+        assert window.match_library_root == library_b
+        assert dialog.table.item(0, 0).text() == "第3轮"
+    finally:
+        window.close()
+        QApplication.processEvents()
+
+    restored = MainWindow(
+        templates_path=templates_path,
+        match_library_settings_path=settings_path,
+    )
+    qtbot.addWidget(restored)
+    restored.show()
+    try:
+        assert restored.match_library_root == library_b
+        assert restored.match_queue_manager is not None
+        assert restored.match_queue_manager.match_root == library_b
+        restored.match_queue_action.trigger()
+        QApplication.processEvents()
+        restored_dialog = restored.match_queue_dialog
+        assert restored_dialog is not None
+        assert restored_dialog.library_edit.text() == str(library_b)
+        assert restored_dialog.table.rowCount() == 1
+        assert restored_dialog.table.item(0, 0).text() == "第3轮"
+    finally:
+        restored.close()
+        QApplication.processEvents()

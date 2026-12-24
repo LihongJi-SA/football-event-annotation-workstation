@@ -249,6 +249,7 @@ class MatchQueueManager(QObject):
         self._config_factory = config_factory or PipelineConfig.from_environment
         self._playback_active = playback_active
         self._match_root = Path(match_root) if match_root is not None else None
+        self._explicit_state_path = state_path is not None
         if state_path is not None:
             self._state_path = Path(state_path)
         elif self._match_root is not None:
@@ -275,6 +276,10 @@ class MatchQueueManager(QObject):
         self._load_state()
         if self._restored_resume_pending:
             QTimer.singleShot(0, self._resume_restored_queue)
+
+    @property
+    def match_root(self) -> Path | None:
+        return self._match_root
 
     @property
     def active_match(self) -> MatchFolder | None:
@@ -322,6 +327,21 @@ class MatchQueueManager(QObject):
             or self._external_root is not None
             or self._controller.is_running
         )
+
+    def set_match_root(self, match_root: str | Path) -> bool:
+        if self._shutting_down:
+            return False
+        if self._active is not None or self._external_root is not None or self._queue:
+            return False
+        if self._controller.is_running:
+            return False
+        root = Path(match_root)
+        if self._match_root is not None and _path_key(self._match_root) == _path_key(root):
+            return False
+        self._match_root = root
+        if not self._explicit_state_path:
+            self._state_path = root / MATCH_QUEUE_STATE_FILENAME
+        return True
 
     @property
     def active_eta_seconds(self) -> float | None:

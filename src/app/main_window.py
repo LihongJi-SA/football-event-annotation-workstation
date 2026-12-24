@@ -49,7 +49,8 @@ from app.annotation.templates import (
     TemplateValidationError,
 )
 from app.annotation.validation import parse_field_text
-from app.core.paths import APP_ICON_PATH, SHORTCUTS_PATH
+from app.core.app_settings import load_match_library_root, save_match_library_root
+from app.core.paths import APP_ICON_PATH, MATCH_LIBRARY_SETTINGS_PATH, SHORTCUTS_PATH
 from app.core.shortcuts import (
     ACTION_SHORTCUT_KEYS,
     SHORTCUT_SPECS,
@@ -173,16 +174,26 @@ class MainWindow(QMainWindow):
         templates_path: str | Path | None = None,
         shortcuts_path: str | Path | None = None,
         match_library_root: str | Path | None = None,
+        match_library_settings_path: str | Path | None = None,
         mac_mode: bool = False,
     ) -> None:
         super().__init__()
         apply_app_stylesheet()
         self.mac_mode = bool(mac_mode)
-        self.match_library_root = (
-            Path(match_library_root)
-            if match_library_root is not None
-            else DEFAULT_MATCH_LIBRARY_ROOT
+        self._match_library_settings_path = (
+            Path(match_library_settings_path)
+            if match_library_settings_path is not None
+            else Path(MATCH_LIBRARY_SETTINGS_PATH)
         )
+        if match_library_root is not None:
+            self.match_library_root = Path(match_library_root)
+        elif self.mac_mode:
+            self.match_library_root = DEFAULT_MATCH_LIBRARY_ROOT
+        else:
+            self.match_library_root = load_match_library_root(
+                self._match_library_settings_path,
+                DEFAULT_MATCH_LIBRARY_ROOT,
+            )
         self.status_message_log = StatusMessageLog(self)
         self.setStatusBar(self.status_message_log)
         self.setWindowTitle(APP_TITLE)
@@ -2214,11 +2225,28 @@ class MainWindow(QMainWindow):
             )
             dialog.finished.connect(self._on_match_queue_dialog_finished)
             dialog.foldersRenamed.connect(self._on_match_queue_folders_renamed)
+            dialog.libraryRootChanged.connect(self._on_match_queue_library_changed)
             self._match_queue_dialog = dialog
         self._match_queue_dialog.rescan()
         self._match_queue_dialog.show()
         self._match_queue_dialog.raise_()
         self._match_queue_dialog.activateWindow()
+
+    @Slot(str)
+    def _on_match_queue_library_changed(self, root: str) -> None:
+        path = Path(root)
+        self.match_library_root = path
+        if self.match_queue_manager is not None:
+            self.match_queue_manager.set_match_root(path)
+        settings_path = self._match_library_settings_path
+
+        def persist() -> str:
+            save_match_library_root(settings_path, path)
+            return str(path)
+
+        task_id = self.event_runner.submit("save_match_library", persist)
+        if task_id is None:
+            self.statusBar().showMessage("Background event worker is not available.", 6000)
 
     def _current_project_root_text(self) -> str:
         if self._active_project_path is None:
@@ -3106,6 +3134,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Saved project config to {name}.", 8000)
             self._load_project_formation()
             return
+        if kind == "save_match_library":
+            saved = str(result) if result else ""
+            self.statusBar().showMessage(f"Match folder library saved: {saved}", 5000)
+            return
         if kind == "backup_database":
             name = Path(str(result)).name if result else "backup"
             self.statusBar().showMessage(f"Backup saved to {name}.", 10000)
@@ -3382,6 +3414,7 @@ class MainWindow(QMainWindow):
             "autosave_csv": "Auto-save failed",
             "load_config": "Config load failed",
             "save_config": "Config save failed",
+            "save_match_library": "Match folder library save failed",
             "load_formation": "Formation load failed",
         }
         prefix = prefixes.get(kind, "Operation failed")

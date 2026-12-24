@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 from functools import partial
 from pathlib import Path
 
@@ -9,10 +10,12 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -115,6 +118,14 @@ def _set_action_button_style(button: QPushButton, stylesheet: str) -> None:
 
 def _mark(available: bool) -> str:
     return "√" if available else "×"
+
+
+def _same_library_path(left: Path, right: Path | None) -> bool:
+    if right is None:
+        return False
+    return os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(
+        os.path.abspath(str(right))
+    )
 
 
 def _create_mark_font(base: QFont) -> QFont:
@@ -378,6 +389,7 @@ class ProgressCell(QWidget):
 
 class MatchQueueDialog(QDialog):
     foldersRenamed = Signal(object)
+    libraryRootChanged = Signal(str)
 
     def __init__(
         self,
@@ -390,6 +402,9 @@ class MatchQueueDialog(QDialog):
         super().__init__(parent)
         self._manager = manager
         self._match_root = Path(match_root)
+        self._last_notified_root: Path | None = (
+            self._match_root if self._match_root.is_dir() else None
+        )
         self._matches: list[MatchFolder] = []
         self._action_buttons: list[QPushButton] = []
         self._worker_spins: list[QSpinBox] = []
@@ -404,9 +419,20 @@ class MatchQueueDialog(QDialog):
         fit_dialog_size(self, 1040, 680, minimum_width=860, minimum_height=520)
 
         layout = QVBoxLayout(self)
-        self.path_label = QLabel(f"Match folder library: {self._match_root}", self)
-        self.path_label.setWordWrap(True)
-        layout.addWidget(self.path_label)
+        library_row = QHBoxLayout()
+        library_row.setSpacing(scaled_px(4, self, minimum=2))
+        self.library_label = QLabel("Match folder library:", self)
+        library_row.addWidget(self.library_label)
+        self.library_edit = QLineEdit(str(self._match_root), self)
+        self.library_edit.setToolTip(
+            "Folder containing match folders; browse or type a path and press Enter"
+        )
+        library_row.addWidget(self.library_edit, 1)
+        self.library_browse_button = QPushButton("Browse...", self)
+        self.library_browse_button.setToolTip("Choose the match folder library")
+        self.library_browse_button.setMinimumWidth(max(88, scaled_px(88, self)))
+        library_row.addWidget(self.library_browse_button)
+        layout.addLayout(library_row)
         self.summary_label = QLabel(self)
         layout.addWidget(self.summary_label)
 
@@ -473,6 +499,9 @@ class MatchQueueDialog(QDialog):
         self._refresh_timer.setInterval(1000)
         self._refresh_timer.timeout.connect(self.refresh_progress)
         self.rescan_button.clicked.connect(self.rescan)
+        self.library_browse_button.clicked.connect(self._browse_library)
+        self.library_edit.returnPressed.connect(self.rescan)
+        self.library_edit.editingFinished.connect(self._on_library_edit_finished)
         self.queue_toggle_button.clicked.connect(self._toggle_queue)
         self.close_button.clicked.connect(self.close)
         header.sectionClicked.connect(self._on_header_clicked)
@@ -493,6 +522,58 @@ class MatchQueueDialog(QDialog):
     @property
     def matches(self) -> tuple[MatchFolder, ...]:
         return tuple(self._matches)
+
+    @property
+    def library_root(self) -> Path:
+        return self._match_root
+
+    def _library_change_blocked(self) -> bool:
+        return self._manager.is_running or bool(self._manager.queued_matches)
+
+    def _update_library_controls(self) -> None:
+        blocked = self._library_change_blocked()
+        self.library_edit.setEnabled(not blocked)
+        self.library_browse_button.setEnabled(not blocked)
+        if blocked:
+            tooltip = "Finish or cancel queued matches before changing the match folder library."
+        else:
+            tooltip = "Folder containing match folders; browse or type a path and press Enter"
+        self.library_edit.setToolTip(tooltip)
+        self.library_browse_button.setToolTip(
+            tooltip if blocked else "Choose the match folder library"
+        )
+
+    def _notify_library_root_changed(self) -> None:
+        if not self._match_root.is_dir():
+            return
+        if _same_library_path(self._match_root, self._last_notified_root):
+            return
+        self._last_notified_root = self._match_root
+        self._manager.set_match_root(self._match_root)
+        self.libraryRootChanged.emit(str(self._match_root))
+
+    def _browse_library(self) -> None:
+        if self._library_change_blocked():
+            self.status_label.setText(
+                "Finish or cancel queued matches before changing the match folder library."
+            )
+            return
+        start_dir = self._match_root if self._match_root.is_dir() else self._match_root.parent
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            "Select Match Folder Library",
+            str(start_dir),
+        )
+        if not selected:
+            return
+        self.library_edit.setText(selected)
+        self.rescan()
+
+    def _on_library_edit_finished(self) -> None:
+        text = self.library_edit.text().strip()
+        if not text or _same_library_path(Path(text), self._match_root):
+            return
+        self.rescan()
 
     def _protected_paths(self) -> list[Path]:
         paths: list[Path] = []
@@ -522,7 +603,7 @@ class MatchQueueDialog(QDialog):
             self.status_label.setText(" | ".join(errors))
         return bool(renamed)
 
-    def rescan(self) -> None:
+    def _rescan_current(self) -> None:
         self._sync_completed_folder_names()
         self._matches = scan_match_folders(self._match_root)
         self._sort_matches()
@@ -536,6 +617,27 @@ class MatchQueueDialog(QDialog):
         self.refresh_progress()
         if self._rename_errors:
             self.status_label.setText(" | ".join(self._rename_errors))
+
+    def rescan(self) -> None:
+        text = self.library_edit.text().strip()
+        if not text:
+            self.library_edit.setText(str(self._match_root))
+            self._rescan_current()
+            self.status_label.setText("Match folder library path cannot be empty.")
+            return
+        candidate = Path(text)
+        if not _same_library_path(candidate, self._match_root):
+            if self._library_change_blocked():
+                self.library_edit.setText(str(self._match_root))
+                self._rescan_current()
+                self.status_label.setText(
+                    "Finish or cancel queued matches before changing the match folder library."
+                )
+                return
+            self._match_root = candidate
+            self.library_edit.setText(str(candidate))
+        self._rescan_current()
+        self._notify_library_root_changed()
 
     def _sort_matches(self) -> None:
         baseline = sorted(
@@ -739,6 +841,7 @@ class MatchQueueDialog(QDialog):
             _set_action_button_style(button, "")
 
     def _update_queue_display(self) -> None:
+        self._update_library_controls()
         self._updating_queue_list = True
         try:
             self.queue_list.clear()
