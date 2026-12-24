@@ -1,5 +1,335 @@
 # Football Event Annotation Workstation
 
+English | [中文](#中文说明)
+
+A PySide6 desktop application for manual football match event annotation. It supports video playback, match clock management, versioned event templates, SQLite persistence, detection overlay with click-to-fill and drag-and-drop, CSV/JSON import and export, and an optional automatic match processing pipeline.
+
+- Repository: https://github.com/LihongJi-SA/football-event-annotation-workstation
+- Full technical documentation (Chinese): `项目详细介绍.md`
+- Development and maintenance conventions (Chinese): `CLAUDE.md`
+
+---
+
+## English
+
+### 1. Deploying on a New Device
+
+Deploying the application on a brand-new computer takes five steps:
+
+1. Install Git, `uv`, and FFmpeg (FFmpeg is only needed for full match processing)
+2. Clone the repository
+3. Sync the desktop application environment
+4. For automatic match processing, sync the pipeline environment and add the model weights
+5. Launch the application
+
+> **Model weights are not included in this repository** (`src/pipeline/weights/` is ignored by `.gitignore`). A new device must copy the four weight files from an old-device backup or an internal team share. Without them, match processing is unavailable, but manual annotation, loading existing detection JSON, and import/export all continue to work.
+
+If the new device is only used for **manual annotation or viewing existing detection results**, skip the pipeline environment, model weights, and FFmpeg entirely and launch with `--no-infer 1`.
+
+---
+
+### 2. Requirements
+
+#### Required
+
+- **Git**
+- **uv** for automatically installing Python 3.13 and project dependencies
+  - Installation guide: https://docs.astral.sh/uv/getting-started/installation/
+- **Python 3.13**: no manual installation required; `uv sync` prepares it automatically according to `.python-version`
+
+#### Additional requirements for full match processing
+
+- **FFmpeg and ffprobe**: available on `PATH`, or their paths specified through environment variables
+- **Model weights**: see "Model weights" below
+- **GPU (recommended)**: the pipeline environment uses the PyTorch CUDA 13.2 (`pytorch-cu132`) index; without CUDA/MPS, inference falls back to CPU with much lower speed, so make sure PyTorch in the pipeline environment is usable
+
+Check FFmpeg:
+
+```bash
+ffmpeg -version
+ffprobe -version
+```
+
+---
+
+### 3. Clone and Install the App Environment
+
+```bash
+git clone https://github.com/LihongJi-SA/football-event-annotation-workstation.git
+cd football-event-annotation-workstation
+```
+
+Install the desktop application environment (root `.venv`, Python 3.13):
+
+```bash
+uv sync
+```
+
+---
+
+### 4. Pipeline Environment and Model Weights (Full Processing)
+
+#### 4.1 Sync the Pipeline Environment
+
+The inference pipeline has its own environment `src/pipeline/.venv`, separate from the desktop app environment:
+
+```bash
+uv sync --project src/pipeline
+```
+
+Default pipeline Python:
+
+- Windows: `src/pipeline/.venv/Scripts/python.exe`
+- macOS / Linux: `src/pipeline/.venv/bin/python`
+
+#### 4.2 Add Model Weights
+
+The repository does not include the following large files. Copy them from an old-device backup or an internal team share into:
+
+```text
+src/pipeline/weights/
+```
+
+The four required files are:
+
+| File | Purpose |
+| --- | --- |
+| `detector_medium.pt` | GPU object detection model |
+| `detector_medium.onnx` | CPU/CUDA ONNX Runtime object detection model |
+| `keypoints_main.pth` | Pitch keypoint HRNet model |
+| `osnet_x0_25_msmt17.pt` | BotSort re-identification model |
+
+Example directory:
+
+```text
+src/pipeline/weights/
+├── detector_medium.onnx
+├── detector_medium.pt
+├── keypoints_main.pth
+└── osnet_x0_25_msmt17.pt
+```
+
+> Without the weights, **Match Queue / Process Match** fails; manual annotation is unaffected.
+
+#### 4.3 Configure FFmpeg (If Needed)
+
+If `ffmpeg` / `ffprobe` are not on `PATH`:
+
+Windows PowerShell:
+
+```powershell
+$env:FOOTBALL_FFMPEG = "C:\ffmpeg\bin\ffmpeg.exe"
+$env:FOOTBALL_FFPROBE = "C:\ffmpeg\bin\ffprobe.exe"
+```
+
+macOS / Linux:
+
+```bash
+export FOOTBALL_FFMPEG=/path/to/ffmpeg
+export FOOTBALL_FFPROBE=/path/to/ffprobe
+```
+
+Optional pipeline environment variables:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FOOTBALL_PIPELINE_REPO` | `<project>/src/pipeline` | Pipeline project directory |
+| `FOOTBALL_PIPELINE_PYTHON` | Python inside `src/pipeline/.venv` | Pipeline interpreter path |
+| `FOOTBALL_PIPELINE_SCRIPT` | `<repo>/run_pipeline.py` | Pipeline entry script |
+| `FOOTBALL_FFMPEG` | `ffmpeg` | ffmpeg executable |
+| `FOOTBALL_FFPROBE` | `ffprobe` | ffprobe executable |
+| `FOOTBALL_PIPELINE_SAMPLE_FPS` | `30` | Pipeline sampling FPS |
+| `FOOTBALL_PIPELINE_WORKERS` | Computed automatically | Parallel worker count (1–8) |
+| `FOOTBALL_LIVE_CLIP_SECONDS` | `30` | Match clip length in seconds |
+
+---
+
+### 5. Launch the App
+
+Run from the repository root:
+
+```bash
+uv run python src/main.py
+```
+
+The default is equivalent to `--no-infer 0` and enables all features.
+
+#### No-inference mode
+
+If the new device does not have the pipeline environment, FFmpeg, or model weights:
+
+```bash
+uv run python src/main.py --no-infer 1
+```
+
+This mode completely disables match processing, Match Queue, and device monitoring, while keeping manual annotation, video playback, loading existing annotation JSON, CSV/JSON import and export, and other desktop features. Open a fixed-layout match project folder through **Project Folder...** in the toolbar.
+
+---
+
+### 6. Match Project Folder Layout
+
+The application supports two project layouts.
+
+#### Flat folder
+
+Open a directory containing videos, database, and annotation files directly.
+
+#### Structured match folder (recommended)
+
+```text
+match-project/
+├── input/
+│   ├── videos/
+│   │   ├── first-half.mp4
+│   │   └── second-half.mp4
+│   ├── events/
+│   │   └── project.sqlite          # Created automatically when opening/creating a project
+│   └── config.json                 # Optional: team names, formation, and other configuration
+└── output/
+    ├── annotation/
+    │   ├── first_half/
+    │   │   ├── raw_coordinates.json
+    │   │   └── metadata.json
+    │   └── second_half/
+    └── processing/                 # Intermediate files and checkpoints for match processing
+```
+
+- Detection results are generated by the pipeline into `output/annotation/<half>/`, containing `raw_coordinates.json` and `metadata.json`
+- Projects with existing annotation data can be opened directly without running match processing
+- A valid project configuration and video files are required before running **Process Match**
+
+---
+
+### 7. Optional Verification
+
+Run the tests to verify that dependencies are complete:
+
+```bash
+uv run pytest -q
+```
+
+Static checks:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+```
+
+---
+
+### 8. Troubleshooting
+
+#### `uv: command not found`
+
+Install `uv` first, then reopen the terminal:
+
+- https://docs.astral.sh/uv/getting-started/installation/
+
+#### Missing `PySide6` or other dependencies at startup
+
+Make sure you ran the following from the repository root:
+
+```bash
+uv sync
+```
+
+And launch with:
+
+```bash
+uv run python src/main.py
+```
+
+#### Match processing reports a missing script or Python
+
+Make sure you ran:
+
+```bash
+uv sync --project src/pipeline
+```
+
+And verify these files exist:
+
+```text
+src/pipeline/run_pipeline.py
+src/pipeline/.venv/Scripts/python.exe    # Windows
+src/pipeline/.venv/bin/python            # macOS / Linux
+```
+
+You can also override them with `FOOTBALL_PIPELINE_REPO`, `FOOTBALL_PIPELINE_PYTHON`, and `FOOTBALL_PIPELINE_SCRIPT`.
+
+#### Match processing fails with missing or unreadable model files
+
+Confirm all four weight files are present under `src/pipeline/weights/`:
+
+```text
+detector_medium.pt
+detector_medium.onnx
+keypoints_main.pth
+osnet_x0_25_msmt17.pt
+```
+
+#### Match processing reports missing ffmpeg / ffprobe
+
+Install FFmpeg and ensure the executables are on `PATH`, or set:
+
+```text
+FOOTBALL_FFMPEG
+FOOTBALL_FFPROBE
+```
+
+#### Full processing is unavailable on a new device, but annotation is needed immediately
+
+Use no-inference mode:
+
+```bash
+uv run python src/main.py --no-infer 1
+```
+
+Then open an existing match project folder through **Project Folder...**.
+
+---
+
+### 9. Repository Structure
+
+```text
+src/
+├── main.py                  # Application entry point (--no-infer 0|1)
+├── app/                     # PySide6 desktop application
+│   ├── annotation/          # Event models, templates, validation, services
+│   ├── core/                # Paths, logging, shortcuts
+│   ├── database/            # SQLite connections, migrations, repositories
+│   ├── detection/           # Detection loading, pitch stabilization, coordinate transforms
+│   ├── export/              # CSV / JSON / shot.json export
+│   ├── history/             # Undo and redo
+│   ├── processing/          # Live processing, Match Queue, device monitoring
+│   ├── ui/                  # Editor, table, timeline, dialogs
+│   └── video/               # Decoding, cache, playback control
+└── pipeline/                # Inference pipeline organized by function
+    ├── geometry/            # Pitch layout and homography
+    ├── detection/           # Object detection, keypoint model, tracking
+    ├── postprocessing/      # Ball trajectory, team clustering, interpolation, smoothing
+    ├── coordinate_model.py  # Coordinate extraction orchestration
+    ├── video_io.py          # Video I/O
+    ├── annotated_video.py   # Annotated video rendering
+    ├── video_runner.py      # Single-video processing
+    ├── cli.py               # Command line interface
+    ├── run_pipeline.py      # Pipeline entry point
+    └── weights/             # Model weights (ignored by Git)
+```
+
+---
+
+### 10. Security and Data Notes
+
+- Model weight files are large and are not committed to Git; distribute them through internal backups
+- Runtime logs are written to `data/logs/app.log`
+- Locally generated SQLite databases, caches, `.venv`, and logs are excluded by `.gitignore`
+- Detection JSON and annotation data are stored inside the match project folder by default and are not uploaded to the remote repository
+
+---
+
+## 中文说明
+
 基于 PySide6 的足球比赛事件人工标注桌面应用，支持视频回放、比赛时钟、版本化事件模板、SQLite 持久化、检测结果叠加与拖拽填充、CSV/JSON 导入导出，以及可选的比赛自动检测处理管线。
 
 - 仓库：https://github.com/LihongJi-SA/football-event-annotation-workstation
@@ -8,7 +338,7 @@
 
 ---
 
-## 1. 新设备部署概览
+### 1. 新设备部署概览
 
 在一台全新的电脑上部署只需要完成以下步骤：
 
@@ -24,16 +354,16 @@
 
 ---
 
-## 2. 环境要求
+### 2. 环境要求
 
-### 必需
+#### 必需
 
 - **Git**
 - **uv**：用于自动安装 Python 3.13 和项目依赖
   - 安装说明：https://docs.astral.sh/uv/getting-started/installation/
 - **Python 3.13**：不需要手动安装，`uv sync` 会根据 `.python-version` 自动准备
 
-### 完整比赛处理功能额外需要
+#### 完整比赛处理功能额外需要
 
 - **FFmpeg 和 ffprobe**：必须在 `PATH` 中，或通过环境变量指定路径
 - **模型权重文件**：见下方“模型权重”章节
@@ -48,7 +378,7 @@ ffprobe -version
 
 ---
 
-## 3. 获取代码并安装应用环境
+### 3. 获取代码并安装应用环境
 
 ```bash
 git clone https://github.com/LihongJi-SA/football-event-annotation-workstation.git
@@ -63,9 +393,9 @@ uv sync
 
 ---
 
-## 4. 推理管线环境与模型权重（完整功能需要）
+### 4. 推理管线环境与模型权重（完整功能需要）
 
-### 4.1 同步推理管线环境
+#### 4.1 同步推理管线环境
 
 推理管线拥有独立环境 `src/pipeline/.venv`，不会污染桌面应用环境：
 
@@ -78,7 +408,7 @@ uv sync --project src/pipeline
 - Windows：`src/pipeline/.venv/Scripts/python.exe`
 - macOS / Linux：`src/pipeline/.venv/bin/python`
 
-### 4.2 放入模型权重
+#### 4.2 放入模型权重
 
 仓库不包含以下大文件。请从旧设备备份或团队内部位置拷贝到：
 
@@ -107,7 +437,7 @@ src/pipeline/weights/
 
 > 缺少权重时，**Match Queue / Process Match** 会失败；这不影响手工标注功能。
 
-### 4.3 配置 FFmpeg（如有需要）
+#### 4.3 配置 FFmpeg（如有需要）
 
 如果 `ffmpeg`/`ffprobe` 没有加入 `PATH`：
 
@@ -140,7 +470,7 @@ export FOOTBALL_FFPROBE=/path/to/ffprobe
 
 ---
 
-## 5. 启动应用
+### 5. 启动应用
 
 在仓库根目录执行：
 
@@ -150,7 +480,7 @@ uv run python src/main.py
 
 默认等价于 `--no-infer 0`，启用完整功能。
 
-### 无推理模式
+#### 无推理模式
 
 如果新设备没有安装推理环境、FFmpeg 或模型权重：
 
@@ -162,15 +492,15 @@ uv run python src/main.py --no-infer 1
 
 ---
 
-## 6. 比赛项目文件夹结构
+### 6. 比赛项目文件夹结构
 
 应用支持两种项目结构。
 
-### 扁平目录
+#### 扁平目录
 
 直接打开包含视频/数据库/标注文件的目录。
 
-### 结构化比赛文件夹（推荐）
+#### 结构化比赛文件夹（推荐）
 
 ```text
 match-project/
@@ -196,7 +526,7 @@ match-project/
 
 ---
 
-## 7. 可选验证
+### 7. 可选验证
 
 安装完成后可运行测试确认依赖完整：
 
@@ -213,15 +543,15 @@ uv run ruff format --check .
 
 ---
 
-## 8. 常见问题
+### 8. 常见问题
 
-### `uv: command not found`
+#### `uv: command not found`
 
 先安装 `uv`，然后重新打开终端：
 
 - https://docs.astral.sh/uv/getting-started/installation/
 
-### 启动时提示 `PySide6` 或依赖缺失
+#### 启动时提示 `PySide6` 或依赖缺失
 
 确认在仓库根目录执行了：
 
@@ -235,7 +565,7 @@ uv sync
 uv run python src/main.py
 ```
 
-### 比赛处理提示找不到脚本或 Python
+#### 比赛处理提示找不到脚本或 Python
 
 确认已执行：
 
@@ -253,7 +583,7 @@ src/pipeline/.venv/bin/python            # macOS / Linux
 
 也可以通过 `FOOTBALL_PIPELINE_REPO`、`FOOTBALL_PIPELINE_PYTHON`、`FOOTBALL_PIPELINE_SCRIPT` 手动覆盖。
 
-### 比赛处理失败，提示模型文件缺失或无法加载
+#### 比赛处理失败，提示模型文件缺失或无法加载
 
 确认 `src/pipeline/weights/` 下已放入四个权重文件：
 
@@ -264,7 +594,7 @@ keypoints_main.pth
 osnet_x0_25_msmt17.pt
 ```
 
-### 比赛处理提示找不到 ffmpeg / ffprobe
+#### 比赛处理提示找不到 ffmpeg / ffprobe
 
 安装 FFmpeg 并确保可执行文件在 `PATH` 中，或设置：
 
@@ -273,7 +603,7 @@ FOOTBALL_FFMPEG
 FOOTBALL_FFPROBE
 ```
 
-### 新设备无法运行完整处理，但需要马上标注
+#### 新设备无法运行完整处理，但需要马上标注
 
 使用无推理模式：
 
@@ -285,7 +615,7 @@ uv run python src/main.py --no-infer 1
 
 ---
 
-## 9. 代码结构简介
+### 9. 代码结构简介
 
 ```text
 src/
@@ -315,7 +645,7 @@ src/
 
 ---
 
-## 10. 安全与数据说明
+### 10. 安全与数据说明
 
 - 模型权重文件较大，未提交到 Git；请通过内部备份分发
 - 运行日志写入 `data/logs/app.log`
