@@ -1,0 +1,1168 @@
+{
+  "schema_version": 1,
+  "description": "Authoritative event data schema for the annotation workstation. Templates reference these field names and may only configure presentation/requiredness where template_config permits.",
+  "time": {
+    "canonical_format": "MM:SS",
+    "legacy_csv_format": "MM.SS"
+  },
+  "event_types": {
+    "choices": [
+      "pass",
+      "dribble",
+      "shot",
+      "cross",
+      "corner",
+      "set-piece",
+      "penalty",
+      "substitution"
+    ],
+    "normalization": "strip_lowercase",
+    "aliases": {
+      "pass": "pass",
+      "dribble": "dribble",
+      "shot": "shot",
+      "cross": "cross",
+      "corner": "corner",
+      "set-piece": "set-piece",
+      "set piece": "set-piece",
+      "setpiece": "set-piece",
+      "penalty": "penalty",
+      "substitution": "substitution",
+      "sub": "substitution"
+    }
+  },
+  "fields": [
+    {
+      "name": "half",
+      "label": "Half",
+      "type": "enum",
+      "required": true,
+      "nullable": false,
+      "source": "video",
+      "allowed_sources": [
+        "video"
+      ],
+      "choices": [
+        1,
+        2
+      ],
+      "constraints": {},
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "half"
+          ],
+          "header": "half"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 0
+      },
+      "serialization": {
+        "kind": "integer"
+      },
+      "template_config": {
+        "required": false,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "frame",
+      "label": "Frame",
+      "type": "integer",
+      "required": false,
+      "nullable": true,
+      "source": "video",
+      "allowed_sources": [
+        "video"
+      ],
+      "constraints": {
+        "min": 0
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "frame"
+          ],
+          "header": "frame"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 1
+      },
+      "serialization": {
+        "kind": "integer"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "time",
+      "label": "Match time",
+      "type": "timestamp",
+      "required": true,
+      "nullable": false,
+      "source": "video",
+      "allowed_sources": [
+        "video"
+      ],
+      "constraints": {
+        "min_ms": 0
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "time"
+          ],
+          "header": "time"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 2,
+        "format": "MM:SS"
+      },
+      "serialization": {
+        "kind": "timestamp_ms",
+        "ui_format": "MM:SS",
+        "legacy_format": "MM.SS"
+      },
+      "template_config": {
+        "required": false,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "team",
+      "label": "Team",
+      "type": "enum",
+      "required": true,
+      "nullable": false,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "choices": [
+        1,
+        2
+      ],
+      "constraints": {},
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "team"
+          ],
+          "header": "team"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 3
+      },
+      "serialization": {
+        "kind": "integer"
+      },
+      "template_config": {
+        "required": false,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "from",
+      "label": "From player number",
+      "type": "integer",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "min": 1,
+        "max": 999,
+        "required_event_types": [
+          "substitution"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "from"
+          ],
+          "header": "from"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 4
+      },
+      "serialization": {
+        "kind": "integer"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": true,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "from_x",
+      "label": "From x",
+      "type": "float",
+      "required": false,
+      "nullable": true,
+      "source": "detection",
+      "allowed_sources": [
+        "detection",
+        "manual"
+      ],
+      "constraints": {
+        "min": 0.0,
+        "max": 105.0,
+        "unit": "m"
+      },
+      "default": null,
+      "component_of": "from_coordinates",
+      "csv": {
+        "legacy": {
+          "columns": [
+            "from_x"
+          ],
+          "header": "from_x"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 5
+      },
+      "serialization": {
+        "kind": "number"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "from_y",
+      "label": "From y",
+      "type": "float",
+      "required": false,
+      "nullable": true,
+      "source": "detection",
+      "allowed_sources": [
+        "detection",
+        "manual"
+      ],
+      "constraints": {
+        "min": 0.0,
+        "max": 68.0,
+        "unit": "m"
+      },
+      "default": null,
+      "component_of": "from_coordinates",
+      "csv": {
+        "legacy": {
+          "columns": [
+            "from_y"
+          ],
+          "header": "from_y"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 6
+      },
+      "serialization": {
+        "kind": "number"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "from_coordinates",
+      "label": "From coordinates",
+      "type": "coordinate",
+      "required": false,
+      "nullable": true,
+      "source": "detection",
+      "allowed_sources": [
+        "detection",
+        "manual"
+      ],
+      "components": [
+        "from_x",
+        "from_y"
+      ],
+      "bounds": [
+        105.0,
+        68.0
+      ],
+      "unit": "m",
+      "constraints": {
+        "disallowed_event_types": [
+          "substitution"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "from_x",
+            "from_y"
+          ]
+        }
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "coordinate",
+        "format": "number_pair"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": true,
+        "auto_fill_on_select": true
+      }
+    },
+    {
+      "name": "to",
+      "label": "To player number",
+      "type": "integer",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "min": 1,
+        "max": 999,
+        "required_when": {
+          "field": "score",
+          "equals": 1,
+          "event_types": [
+            "pass"
+          ]
+        },
+        "required_event_types": [
+          "substitution"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "to"
+          ],
+          "header": "to "
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 7
+      },
+      "serialization": {
+        "kind": "integer"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": true,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "to_x",
+      "label": "To x",
+      "type": "float",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {
+        "min": 0.0,
+        "max": 105.0,
+        "unit": "m"
+      },
+      "default": null,
+      "component_of": "to_coordinates",
+      "csv": {
+        "legacy": {
+          "columns": [
+            "to_x"
+          ],
+          "header": "to_x"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 8
+      },
+      "serialization": {
+        "kind": "number"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "to_y",
+      "label": "To y",
+      "type": "float",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {
+        "min": 0.0,
+        "max": 68.0,
+        "unit": "m"
+      },
+      "default": null,
+      "component_of": "to_coordinates",
+      "csv": {
+        "legacy": {
+          "columns": [
+            "to_y"
+          ],
+          "header": "to_y"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 9
+      },
+      "serialization": {
+        "kind": "number"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "to_coordinates",
+      "label": "To coordinates",
+      "type": "coordinate",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "components": [
+        "to_x",
+        "to_y"
+      ],
+      "bounds": [
+        105.0,
+        68.0
+      ],
+      "unit": "m",
+      "constraints": {
+        "required_when": {
+          "field": "score",
+          "equals": 1,
+          "event_types": [
+            "pass",
+            "dribble"
+          ]
+        },
+        "disallowed_event_types": [
+          "substitution"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "to_x",
+            "to_y"
+          ]
+        }
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "coordinate",
+        "format": "number_pair"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": true,
+        "auto_fill_on_select": true
+      }
+    },
+    {
+      "name": "event",
+      "label": "Event",
+      "type": "enum",
+      "required": true,
+      "nullable": false,
+      "source": "derived",
+      "allowed_sources": [
+        "derived"
+      ],
+      "choices": [
+        "pass",
+        "dribble",
+        "shot",
+        "cross",
+        "corner",
+        "set-piece",
+        "penalty",
+        "substitution"
+      ],
+      "constraints": {},
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "event"
+          ],
+          "header": "event"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 10
+      },
+      "serialization": {
+        "kind": "text"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "score",
+      "label": "Score",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "choices": [
+        0,
+        1
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "pass",
+          "dribble",
+          "shot",
+          "cross",
+          "penalty"
+        ],
+        "meaning": {
+          "pass": "1 = completed to a teammate, 0 = not completed",
+          "dribble": "1 = successful, 0 = unsuccessful",
+          "cross": "1 = received by a teammate, 0 = not received",
+          "shot": "1 = goal, 0 = no goal",
+          "penalty": "1 = goal, 0 = no goal"
+        }
+      },
+      "default": null,
+      "csv": {
+        "legacy": {
+          "columns": [
+            "score"
+          ],
+          "header": "score"
+        }
+      },
+      "table": {
+        "visible": true,
+        "order": 11
+      },
+      "serialization": {
+        "kind": "integer"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": true,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "goalkeeper_x",
+      "label": "Goalkeeper x",
+      "type": "float",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {
+        "min": 0.0,
+        "max": 105.0,
+        "unit": "m"
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "number"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "component_of": "goalkeeper_coordinates"
+    },
+    {
+      "name": "goalkeeper_y",
+      "label": "Goalkeeper y",
+      "type": "float",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {
+        "min": 0.0,
+        "max": 68.0,
+        "unit": "m"
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "number"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "component_of": "goalkeeper_coordinates"
+    },
+    {
+      "name": "goalkeeper_coordinates",
+      "label": "Goalkeeper position",
+      "type": "coordinate",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {},
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "coordinate",
+        "format": "number_pair"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "components": [
+        "goalkeeper_x",
+        "goalkeeper_y"
+      ],
+      "bounds": [
+        105.0,
+        68.0
+      ],
+      "unit": "m"
+    },
+    {
+      "name": "defenders",
+      "label": "Near defenders",
+      "type": "coordinate_list",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "coordinate_list",
+        "format": "number_pair_list"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "bounds": [
+        105.0,
+        68.0
+      ],
+      "unit": "m"
+    },
+    {
+      "name": "teammates",
+      "label": "Near teammates (optional)",
+      "type": "coordinate_list",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual",
+        "detection"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "coordinate_list",
+        "format": "number_pair_list"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "bounds": [
+        105.0,
+        68.0
+      ],
+      "unit": "m"
+    },
+    {
+      "name": "shot_body_part",
+      "label": "Shot body part",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "enum"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "choices": [
+        "Head",
+        "Left Foot",
+        "Other",
+        "Right Foot"
+      ]
+    },
+    {
+      "name": "play_pattern",
+      "label": "Play pattern",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "enum"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "choices": [
+        "From Corner",
+        "From Counter",
+        "From Free Kick",
+        "From Goal Kick",
+        "From Keeper",
+        "From Kick Off",
+        "From Throw In",
+        "Other",
+        "Regular Play"
+      ]
+    },
+    {
+      "name": "shot_technique",
+      "label": "Shot technique",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "enum"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "choices": [
+        "Backheel",
+        "Diving Header",
+        "Half Volley",
+        "Lob",
+        "Normal",
+        "Overhead Kick",
+        "Volley"
+      ]
+    },
+    {
+      "name": "shot_first_time",
+      "label": "First-time shot",
+      "type": "boolean",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "boolean"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": true,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "under_pressure",
+      "label": "Under pressure",
+      "type": "boolean",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "shot"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "boolean"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": true,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    },
+    {
+      "name": "penalty_shot_zone",
+      "label": "Penalty shot zone",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "allowed_event_types": [
+          "penalty"
+        ]
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "enum"
+      },
+      "template_config": {
+        "required": true,
+        "visible": true,
+        "order": true,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      },
+      "choices": [
+        "Top-left",
+        "Top",
+        "Top-right",
+        "Mid-left",
+        "Mid",
+        "Mid-right",
+        "Down-left",
+        "Down",
+        "Down-right"
+      ]
+    },
+    {
+      "name": "extra",
+      "label": "Additional attributes (JSON)",
+      "type": "json",
+      "required": false,
+      "nullable": true,
+      "source": "manual",
+      "allowed_sources": [
+        "manual"
+      ],
+      "constraints": {
+        "object": true
+      },
+      "default": null,
+      "csv": {
+        "legacy": null
+      },
+      "table": {
+        "visible": false
+      },
+      "serialization": {
+        "kind": "json_object"
+      },
+      "template_config": {
+        "required": false,
+        "visible": false,
+        "order": false,
+        "default": false,
+        "source": false,
+        "auto_fill_on_select": false
+      }
+    }
+  ],
+  "csv_profiles": {
+    "legacy": {
+      "label": "Legacy event CSV (compatibility)",
+      "status": "confirmed default compatibility profile reproducing the observed column order, MM.SS time text and trailing-space 'to ' header",
+      "encoding": "utf-8",
+      "newline": "\r\n",
+      "time_format": "legacy_dot",
+      "columns": [
+        "half",
+        "frame",
+        "time",
+        "team",
+        "from",
+        "from_x",
+        "from_y",
+        "to",
+        "to_x",
+        "to_y",
+        "event",
+        "score"
+      ],
+      "headers": {
+        "half": "half",
+        "frame": "frame",
+        "time": "time",
+        "team": "team",
+        "from": "from",
+        "from_x": "from_x",
+        "from_y": "from_y",
+        "to": "to ",
+        "to_x": "to_x",
+        "to_y": "to_y",
+        "event": "event",
+        "score": "score"
+      }
+    }
+  }
+}

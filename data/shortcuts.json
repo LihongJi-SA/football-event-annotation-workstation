@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "shortcuts": {
+    "play_pause": [
+      "Space"
+    ],
+    "jump_forward": [
+      "D"
+    ],
+    "jump_backward": [
+      "A"
+    ],
+    "previous_frame": [
+      "W"
+    ],
+    "next_frame": [
+      "S"
+    ],
+    "save_event": [
+      "Ctrl+S"
+    ],
+    "delete_event": [
+      "Ctrl+D"
+    ],
+    "new_event": [
+      "Ctrl+N"
+    ],
+    "undo": [
+      "Ctrl+Z"
+    ],
+    "redo": [
+      "Ctrl+Y",
+      "Ctrl+Shift+Z"
+    ],
+    "history": [
+      "Ctrl+H"
+    ],
+    "templates": [
+      "Ctrl+T"
+    ],
+    "new_project": [
+      "Ctrl+Shift+N"
+    ],
+    "open_project": [
+      "Ctrl+Shift+O"
+    ],
+    "open_video": [
+      "Ctrl+O"
+    ],
+    "load_detections": [
+      "Ctrl+Shift+D"
+    ],
+    "import_events": [
+      "Ctrl+I"
+    ],
+    "export_events": [
+      "Ctrl+E"
+    ],
+    "export_json": [
+      "Ctrl+Shift+E"
+    ],
+    "backup": [
+      "Ctrl+B"
+    ],
+    "shortcuts": [
+      "F1"
+    ]
+  }
+}

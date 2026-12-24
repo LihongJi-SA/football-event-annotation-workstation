@@ -1,0 +1,30 @@
+[project]
+name = "football-pipeline"
+version = "0.1.0"
+description = "Football detection, tracking, and coordinate pipeline for Football Event Annotation Workstation"
+requires-python = ">=3.13"
+dependencies = [
+    "pyqt5==5.15.11",
+    "pyqt5-qt5==5.15.2",
+    "albumentations>=2.0.8",
+    "boxmot>=15.0.2",
+    "ipykernel>=6.30.1",
+    "mplsoccer>=1.5.1",
+    "ultralytics>=8.3.184",
+    "gdown>=5.2.0",
+    "torch",
+    "torchvision",
+    "numpy>=1.24",
+    "onnx>=1.17",
+    "onnxruntime>=1.20",
+    "xgboost>=2.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu132" }
+torchvision = { index = "pytorch-cu132" }

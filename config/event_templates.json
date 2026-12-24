@@ -1,0 +1,673 @@
+{
+  "templates_format_version": 1,
+  "templates": [
+    {
+      "event_type": "pass",
+      "label": "Pass",
+      "version": 3,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": true,
+          "visible": true,
+          "order": 5,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "score",
+          "required": false,
+          "visible": true,
+          "order": 6,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": true,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": true,
+          "order": 8,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        }
+      ]
+    },
+    {
+      "event_type": "dribble",
+      "label": "Dribble",
+      "version": 5,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": true,
+          "visible": true,
+          "order": 5,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "score",
+          "required": false,
+          "visible": true,
+          "order": 6,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": false,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": true,
+          "order": 8,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        }
+      ]
+    },
+    {
+      "event_type": "shot",
+      "label": "Shot",
+      "version": 2,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": false,
+          "order": 5,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": true,
+          "visible": true,
+          "order": 6,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": false,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "score",
+          "required": false,
+          "visible": true,
+          "order": 8,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "goalkeeper_coordinates",
+          "required": false,
+          "visible": true,
+          "order": 9,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "defenders",
+          "required": false,
+          "visible": true,
+          "order": 10,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "teammates",
+          "required": false,
+          "visible": true,
+          "order": 11,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "shot_body_part",
+          "required": false,
+          "visible": true,
+          "order": 12,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "play_pattern",
+          "required": false,
+          "visible": true,
+          "order": 13,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "shot_technique",
+          "required": false,
+          "visible": true,
+          "order": 15,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "shot_first_time",
+          "required": false,
+          "visible": true,
+          "order": 16,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "under_pressure",
+          "required": false,
+          "visible": true,
+          "order": 17,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        }
+      ]
+    },
+    {
+      "event_type": "cross",
+      "label": "Cross",
+      "version": 2,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": false,
+          "visible": true,
+          "order": 5,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "score",
+          "required": false,
+          "visible": true,
+          "order": 6,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": true,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": true,
+          "order": 8,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        }
+      ]
+    },
+    {
+      "event_type": "corner",
+      "label": "Corner",
+      "version": 2,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": false,
+          "order": 5,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": true,
+          "visible": true,
+          "order": 6,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": false,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        }
+      ]
+    },
+    {
+      "event_type": "set-piece",
+      "label": "Set piece",
+      "version": 2,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": false,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": false,
+          "order": 5,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": false,
+          "visible": true,
+          "order": 6,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": false,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        }
+      ]
+    },
+    {
+      "event_type": "penalty",
+      "label": "Penalty",
+      "version": 3,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": false,
+          "visible": false,
+          "order": 5,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from_coordinates",
+          "required": false,
+          "visible": false,
+          "order": 6,
+          "source": "detection",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "to_coordinates",
+          "required": false,
+          "visible": false,
+          "order": 7,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": true
+        },
+        {
+          "name": "score",
+          "required": false,
+          "visible": true,
+          "order": 8,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "penalty_shot_zone",
+          "required": false,
+          "visible": true,
+          "order": 9,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        }
+      ]
+    },
+    {
+      "event_type": "substitution",
+      "label": "Substitution",
+      "version": 1,
+      "fields": [
+        {
+          "name": "half",
+          "required": true,
+          "visible": true,
+          "order": 1,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "time",
+          "required": true,
+          "visible": true,
+          "order": 2,
+          "source": "video",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "team",
+          "required": true,
+          "visible": true,
+          "order": 3,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "from",
+          "required": true,
+          "visible": true,
+          "order": 4,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        },
+        {
+          "name": "to",
+          "required": true,
+          "visible": true,
+          "order": 5,
+          "source": "manual",
+          "default": null,
+          "auto_fill_on_select": false
+        }
+      ]
+    }
+  ]
+}

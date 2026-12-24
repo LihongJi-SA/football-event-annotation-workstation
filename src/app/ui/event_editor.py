@@ -1,0 +1,1840 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from functools import partial
+from typing import Any
+
+from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QPalette,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.annotation.event_model import EventRecord
+from app.annotation.schema import EventSchema, SchemaField
+from app.annotation.templates import EventTemplate, TemplateField, TemplateManager
+from app.annotation.validation import (
+    ValidationIssue,
+    format_field_value,
+    format_number,
+    parse_field_text,
+    validate_event_record,
+)
+from app.detection.coordinate_service import (
+    DETECTION_MIME_TYPE,
+    DetectionDragPayload,
+    DetectionPayloadError,
+    parse_detection_payload,
+)
+from app.video.time_mapping import format_clock
+
+_INVALID_STYLE = "border: 1px solid #ef4444;"
+_ALIGN_HIGHLIGHT_BACKGROUND = QColor("#fffdd0")
+_ALIGN_HIGHLIGHT_TEXT = QColor("#111827")
+ALIGN_HIGHLIGHT_MS = 1500
+ALIGN_HIGHLIGHT_FADE_MS = 400
+ALIGN_HIGHLIGHT_FADE_INTERVAL_MS = 16
+_PAIR_DEFAULT_STYLE = (
+    "QFrame#CoordinatePairWidget { border: 2px solid transparent; border-radius: 3px; }"
+)
+_PAIR_INVALID_STYLE = (
+    "QFrame#CoordinatePairWidget { border: 2px solid #ef4444; border-radius: 3px; }"
+)
+_PAIR_DRAG_STYLE = "QFrame#CoordinatePairWidget { border: 2px solid #38bdf8; border-radius: 3px; }"
+_LIST_DEFAULT_STYLE = (
+    "QFrame#CoordinateListWidget { border: 2px solid transparent; border-radius: 3px; }"
+)
+_LIST_INVALID_STYLE = (
+    "QFrame#CoordinateListWidget { border: 2px solid #ef4444; border-radius: 3px; }"
+)
+_LIST_DRAG_STYLE = "QFrame#CoordinateListWidget { border: 2px solid #38bdf8; border-radius: 3px; }"
+_SOURCE_TEXT = {
+    "video": "auto · video",
+    "detection": "auto · detection",
+    "manual": "manual",
+    "derived": "derived",
+}
+_COORDINATE_WIDTH_SAMPLE = "105.123456"
+
+
+class _ShrinkableLabel(QLabel):
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._stable_width: int | None = None
+
+    def set_stable_width(self, width: int) -> None:
+        self._stable_width = max(0, int(width))
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        if self._stable_width is not None:
+            return QSize(self._stable_width, hint.height())
+        return hint
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+
+def _configure_coordinate_edit(edit: QLineEdit) -> None:
+    width = max(88, edit.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + 20)
+    edit.setFixedWidth(width)
+
+
+def _configure_scalar_width(widget: QWidget) -> None:
+    widget.ensurePolished()
+    width = max(110, widget.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + 20)
+    widget.setFixedWidth(width)
+
+
+def _badge_candidate_texts(source: str) -> tuple[str, ...]:
+    base = _SOURCE_TEXT.get(source, source)
+    if source in {"video", "detection"}:
+        return (
+            base,
+            "manual *",
+            _SOURCE_TEXT["detection"],
+            f"{base} (manual override)",
+        )
+    return (base, "manual *")
+
+
+@dataclass(frozen=True, slots=True)
+class VideoFrameContext:
+    half: int
+    match_time_ms: int
+    elapsed_ms: int
+    frame_index: int
+    pts: int
+    time_base: str
+
+
+class CoordinatePairWidget(QFrame):
+    edited = Signal()
+    detectionDropped = Signal(str, object)
+    statusMessage = Signal(str)
+
+    def __init__(
+        self,
+        field_name: str,
+        x_label: str = "x",
+        y_label: str = "y",
+        unit: str | None = "m",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.field_name = field_name
+        self.setObjectName("CoordinatePairWidget")
+        self.setAcceptDrops(True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(QLabel(x_label, self))
+        self.x_edit = QLineEdit(self)
+        self.x_edit.setPlaceholderText("x")
+        self.x_edit.setAcceptDrops(False)
+        _configure_coordinate_edit(self.x_edit)
+        self.x_edit.setToolTip("Pitch x coordinate in metres (type or drop a detection box)")
+        layout.addWidget(self.x_edit)
+        layout.addWidget(QLabel(y_label, self))
+        self.y_edit = QLineEdit(self)
+        self.y_edit.setPlaceholderText("y")
+        self.y_edit.setAcceptDrops(False)
+        _configure_coordinate_edit(self.y_edit)
+        self.y_edit.setToolTip("Pitch y coordinate in metres (type or drop a detection box)")
+        layout.addWidget(self.y_edit)
+        if unit:
+            unit_label = QLabel(unit, self)
+            unit_label.setStyleSheet("color: #64748b;")
+            layout.addWidget(unit_label)
+        layout.addStretch(1)
+        self._drag_active = False
+        self._invalid = False
+        self._applied_style = ""
+        self._apply_style()
+        self.x_edit.textChanged.connect(self._on_text_changed)
+        self.y_edit.textChanged.connect(self._on_text_changed)
+
+    def _on_text_changed(self, _text: str) -> None:
+        self.edited.emit()
+
+    def texts(self) -> tuple[str, str]:
+        return self.x_edit.text(), self.y_edit.text()
+
+    def set_values(self, x_text: str, y_text: str) -> None:
+        for edit, text in ((self.x_edit, x_text), (self.y_edit, y_text)):
+            blocked = edit.blockSignals(True)
+            try:
+                edit.setText(text)
+                edit.setCursorPosition(0)
+                edit.deselect()
+            finally:
+                edit.blockSignals(blocked)
+
+    def set_invalid(self, invalid: bool) -> None:
+        invalid = bool(invalid)
+        if self._invalid == invalid:
+            return
+        self._invalid = invalid
+        if not self._drag_active:
+            self._apply_style()
+
+    def _set_drag_active(self, active: bool) -> None:
+        active = bool(active)
+        if self._drag_active == active:
+            return
+        self._drag_active = active
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        if self._drag_active:
+            style = _PAIR_DRAG_STYLE
+        elif self._invalid:
+            style = _PAIR_INVALID_STYLE
+        else:
+            style = _PAIR_DEFAULT_STYLE
+        if style != self._applied_style:
+            self._applied_style = style
+            self.setStyleSheet(style)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasFormat(DETECTION_MIME_TYPE):
+            self._set_drag_active(True)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if event.mimeData().hasFormat(DETECTION_MIME_TYPE):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._set_drag_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._set_drag_active(False)
+        if event.mimeData().hasFormat(DETECTION_MIME_TYPE) and self.handle_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def handle_mime(self, mime: QMimeData) -> bool:
+        if not mime.hasFormat(DETECTION_MIME_TYPE):
+            self.statusMessage.emit("Dropped data is not a detection box.")
+            return False
+        try:
+            payload = parse_detection_payload(bytes(mime.data(DETECTION_MIME_TYPE)))
+        except DetectionPayloadError as exc:
+            self.statusMessage.emit(f"Invalid detection drop: {exc}")
+            return False
+        if payload.pitch_coordinates is None:
+            self.statusMessage.emit(
+                f"{payload.kind.title()} {payload.source_id} has no pitch coordinates "
+                "(calibration unavailable); coordinates were not filled."
+            )
+            return False
+        self.detectionDropped.emit(self.field_name, payload)
+        return True
+
+
+class CoordinateListWidget(QFrame):
+    edited = Signal()
+    detectionDropped = Signal(str, object)
+    statusMessage = Signal(str)
+
+    def __init__(
+        self,
+        field_name: str,
+        item_label: str = "item",
+        unit: str | None = "m",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.field_name = field_name
+        self._item_label = item_label or "item"
+        self._unit = unit
+        self._updating = False
+        self._drag_active = False
+        self._invalid = False
+        self._applied_style = ""
+        self._rows: list[tuple[QWidget, QLineEdit, QLineEdit, QPushButton]] = []
+        self.setObjectName("CoordinateListWidget")
+        self.setAcceptDrops(True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+        self.rows_container = QWidget(self)
+        self.rows_layout = QVBoxLayout(self.rows_container)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(3)
+        outer.addWidget(self.rows_container)
+        self.empty_label = QLabel("No entries yet.", self)
+        self.empty_label.setStyleSheet("color: #64748b;")
+        outer.addWidget(self.empty_label)
+        self.add_button = QPushButton(f"Add {self._item_label}", self)
+        self.add_button.setToolTip(
+            "Add a coordinate row; you can also drag detection boxes onto this list"
+        )
+        self.add_button.clicked.connect(self._on_add_clicked)
+        outer.addWidget(self.add_button)
+        self._apply_style()
+        self._update_empty_state()
+
+    def _update_empty_state(self) -> None:
+        self.empty_label.setVisible(not self._rows)
+        self.rows_container.setVisible(bool(self._rows))
+
+    def _add_row(
+        self, x_text: str = "", y_text: str = ""
+    ) -> tuple[QWidget, QLineEdit, QLineEdit, QPushButton]:
+        row_widget = QWidget(self.rows_container)
+        layout = QHBoxLayout(row_widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(QLabel("x", row_widget))
+        x_edit = QLineEdit(row_widget)
+        x_edit.setPlaceholderText("x")
+        x_edit.setAcceptDrops(False)
+        _configure_coordinate_edit(x_edit)
+        x_edit.setToolTip("Pitch x coordinate in metres")
+        layout.addWidget(x_edit)
+        layout.addWidget(QLabel("y", row_widget))
+        y_edit = QLineEdit(row_widget)
+        y_edit.setPlaceholderText("y")
+        y_edit.setAcceptDrops(False)
+        _configure_coordinate_edit(y_edit)
+        y_edit.setToolTip("Pitch y coordinate in metres")
+        layout.addWidget(y_edit)
+        if self._unit:
+            unit_label = QLabel(self._unit, row_widget)
+            unit_label.setStyleSheet("color: #64748b;")
+            layout.addWidget(unit_label)
+        remove_button = QPushButton("Remove", row_widget)
+        remove_button.setToolTip(f"Remove this {self._item_label}")
+        layout.addWidget(remove_button)
+        layout.addStretch(1)
+        row = (row_widget, x_edit, y_edit, remove_button)
+        self._rows.append(row)
+        self.rows_layout.addWidget(row_widget)
+        for edit, text in ((x_edit, x_text), (y_edit, y_text)):
+            blocked = edit.blockSignals(True)
+            try:
+                edit.setText(text)
+                edit.setCursorPosition(0)
+                edit.deselect()
+            finally:
+                edit.blockSignals(blocked)
+            edit.textChanged.connect(self._on_text_changed)
+        remove_button.clicked.connect(partial(self._on_remove_clicked, row_widget))
+        self._update_empty_state()
+        return row
+
+    def _row_for_widget(self, row_widget: QWidget) -> int:
+        for index, row in enumerate(self._rows):
+            if row[0] is row_widget:
+                return index
+        return -1
+
+    def _on_add_clicked(self) -> None:
+        if self._updating:
+            return
+        self.add_row()
+        if self._rows:
+            self._rows[-1][1].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _on_remove_clicked(self, row_widget: QWidget) -> None:
+        if self._updating:
+            return
+        index = self._row_for_widget(row_widget)
+        if index < 0:
+            return
+        row_widget, _x, _y, _remove = self._rows.pop(index)
+        self.rows_layout.removeWidget(row_widget)
+        row_widget.deleteLater()
+        self._update_empty_state()
+        self.edited.emit()
+
+    def _on_text_changed(self, _text: str) -> None:
+        if not self._updating:
+            self.edited.emit()
+
+    @staticmethod
+    def _format_component(value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return format_number(value)
+        return str(value)
+
+    def set_pairs(self, pairs: Any) -> None:
+        self._updating = True
+        try:
+            for row_widget, _x, _y, _remove in list(self._rows):
+                self.rows_layout.removeWidget(row_widget)
+                row_widget.deleteLater()
+            self._rows.clear()
+            if isinstance(pairs, (list, tuple)):
+                for pair in pairs:
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                        self._add_row(
+                            self._format_component(pair[0]),
+                            self._format_component(pair[1]),
+                        )
+        finally:
+            self._updating = False
+        self._update_empty_state()
+
+    def pairs_text(self) -> list[tuple[str, str]]:
+        return [(x_edit.text(), y_edit.text()) for _w, x_edit, y_edit, _r in self._rows]
+
+    def add_row(self, x_text: str = "", y_text: str = "") -> None:
+        if self._updating:
+            self._add_row(x_text, y_text)
+            return
+        self._add_row(x_text, y_text)
+        self.edited.emit()
+
+    def remove_row(self, index: int) -> None:
+        if 0 <= index < len(self._rows):
+            self._on_remove_clicked(self._rows[index][0])
+
+    def row_count(self) -> int:
+        return len(self._rows)
+
+    def set_invalid(self, invalid: bool) -> None:
+        invalid = bool(invalid)
+        if self._invalid == invalid:
+            return
+        self._invalid = invalid
+        if not self._drag_active:
+            self._apply_style()
+
+    def _set_drag_active(self, active: bool) -> None:
+        active = bool(active)
+        if self._drag_active == active:
+            return
+        self._drag_active = active
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        if self._drag_active:
+            style = _LIST_DRAG_STYLE
+        elif self._invalid:
+            style = _LIST_INVALID_STYLE
+        else:
+            style = _LIST_DEFAULT_STYLE
+        if style != self._applied_style:
+            self._applied_style = style
+            self.setStyleSheet(style)
+
+    def focus_first(self) -> None:
+        if self._rows:
+            self._rows[0][1].setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.add_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasFormat(DETECTION_MIME_TYPE):
+            self._set_drag_active(True)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if event.mimeData().hasFormat(DETECTION_MIME_TYPE):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._set_drag_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._set_drag_active(False)
+        if event.mimeData().hasFormat(DETECTION_MIME_TYPE) and self.handle_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def handle_mime(self, mime: QMimeData) -> bool:
+        if not mime.hasFormat(DETECTION_MIME_TYPE):
+            self.statusMessage.emit("Dropped data is not a detection box.")
+            return False
+        try:
+            payload = parse_detection_payload(bytes(mime.data(DETECTION_MIME_TYPE)))
+        except DetectionPayloadError as exc:
+            self.statusMessage.emit(f"Invalid detection drop: {exc}")
+            return False
+        if payload.pitch_coordinates is None:
+            self.statusMessage.emit(
+                f"{payload.kind.title()} {payload.source_id} has no pitch coordinates "
+                "(calibration unavailable); coordinates were not added."
+            )
+            return False
+        self.detectionDropped.emit(self.field_name, payload)
+        return True
+
+
+class EventEditorWidget(QWidget):
+    saveRequested = Signal(object)
+    deleteRequested = Signal(int, int)
+    draftCleared = Signal()
+    statusMessage = Signal(str)
+    jumpRequested = Signal(float)
+
+    def __init__(
+        self,
+        schema: EventSchema,
+        templates: TemplateManager,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._schema = schema
+        self._templates = templates
+        self._video_context: VideoFrameContext | None = None
+        self._mode = "new"
+        self._draft = EventRecord(half=None, match_time_ms=None, event_type="")
+        self._active_template: EventTemplate | None = None
+        self._field_widgets: dict[str, QWidget] = {}
+        self._coordinate_widgets: dict[str, CoordinatePairWidget] = {}
+        self._coordinate_list_widgets: dict[str, CoordinateListWidget] = {}
+        self._name_labels: dict[str, QLabel] = {}
+        self._badge_labels: dict[str, QLabel] = {}
+        self._error_labels: dict[str, QLabel] = {}
+        self._field_containers: dict[str, QWidget] = {}
+        self._manual_fields: set[str] = set()
+        self._auto_filled_fields: set[str] = set()
+        self._player_fill_target: str | None = None
+        self._parse_errors: dict[str, str] = {}
+        self._errors_visible = False
+        self._updating = False
+        self._busy = False
+        self._project_enabled = True
+        self._last_team: Any = None
+        self._team_labels: dict[str, str] = {}
+        self._team_lineups: dict[str, frozenset[str]] = {}
+        self._highlighted_fields: set[str] = set()
+        self._highlight_base_palettes: dict[str, QPalette] = {}
+        self._highlight_fade_elapsed_ms = 0
+        self._highlight_timer = QTimer(self)
+        self._highlight_timer.setSingleShot(True)
+        self._highlight_timer.timeout.connect(self._start_alignment_highlight_fade)
+        self._highlight_fade_timer = QTimer(self)
+        self._highlight_fade_timer.setInterval(ALIGN_HIGHLIGHT_FADE_INTERVAL_MS)
+        self._highlight_fade_timer.timeout.connect(self._advance_alignment_highlight_fade)
+        self._build_ui()
+        self._populate_event_types()
+        first_type = schema.event_types[0] if schema.event_types else ""
+        self.start_new_event(event_type=first_type)
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(6)
+
+        title = QLabel("Event editor", self)
+        title_font = title.font()
+        title_font.setBold(True)
+        title.setFont(title_font)
+        layout.addWidget(title)
+
+        type_row = QHBoxLayout()
+        type_row.addWidget(QLabel("Event type:", self))
+        self.event_type_combo = QComboBox(self)
+        self.event_type_combo.setToolTip("Event type selects the active template for new drafts")
+        type_row.addWidget(self.event_type_combo, 1)
+        layout.addLayout(type_row)
+
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.form_container = QWidget(self.scroll_area)
+        self.form_container_layout = QVBoxLayout(self.form_container)
+        self.form_container_layout.setContentsMargins(0, 0, 0, 0)
+        self.form_container_layout.setSpacing(6)
+        self.form_container_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.core_form_layout = QFormLayout()
+        self.core_form_layout.setContentsMargins(0, 2, 0, 2)
+        self.core_form_layout.setSpacing(6)
+        self.core_form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.form_layout = QFormLayout()
+        self.form_layout.setContentsMargins(0, 2, 0, 2)
+        self.form_layout.setSpacing(6)
+        self.form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.form_container_layout.addLayout(self.core_form_layout)
+        self.form_container_layout.addLayout(self.form_layout)
+
+        self.scroll_area.setWidget(self.form_container)
+        self.scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.scroll_area, 1)
+
+        self.action_buttons_widget = QWidget(self)
+        buttons = QHBoxLayout(self.action_buttons_widget)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(2)
+        self.save_button = QPushButton("Save event", self.action_buttons_widget)
+        self.save_button.setToolTip("Validate and save this event (Ctrl+S)")
+        self.save_button.setMinimumWidth(1)
+        self.save_button.clicked.connect(self._on_save_clicked)
+        self.clear_button = QPushButton("Clear", self.action_buttons_widget)
+        self.clear_button.setToolTip("Discard the draft and start a new empty event form")
+        self.clear_button.setMinimumWidth(1)
+        self.clear_button.clicked.connect(self._on_clear_clicked)
+        self.jump_backward_button = QPushButton("-5s", self.action_buttons_widget)
+        self.jump_backward_button.setToolTip("Jump backward 5 seconds")
+        self.jump_backward_button.clicked.connect(self._on_jump_backward_clicked)
+        self.jump_forward_button = QPushButton("+5s", self.action_buttons_widget)
+        self.jump_forward_button.setToolTip("Jump forward 5 seconds")
+        self.jump_forward_button.clicked.connect(self._on_jump_forward_clicked)
+        buttons.addWidget(self.save_button)
+        buttons.addWidget(self.clear_button)
+        buttons.addWidget(self.jump_backward_button)
+        buttons.addWidget(self.jump_forward_button)
+        buttons.addStretch(1)
+        layout.addWidget(self.action_buttons_widget)
+
+    def _populate_event_types(self) -> None:
+        self._updating = True
+        try:
+            self.event_type_combo.clear()
+            for template in self._templates.all_templates():
+                self.event_type_combo.addItem(template.label, template.event_type)
+            for event_type in self._schema.event_types:
+                if self.event_type_combo.findData(event_type) < 0:
+                    self.event_type_combo.addItem(event_type, event_type)
+        finally:
+            self._updating = False
+        self.event_type_combo.currentIndexChanged.connect(self._on_event_type_changed)
+
+    def _clear_form(self) -> None:
+        self._highlighted_fields.clear()
+        self._highlight_base_palettes.clear()
+        self._highlight_fade_elapsed_ms = 0
+        self._highlight_timer.stop()
+        self._highlight_fade_timer.stop()
+        for form_layout in (self.core_form_layout, self.form_layout):
+            while form_layout.rowCount():
+                form_layout.removeRow(0)
+        self._field_widgets.clear()
+        self._coordinate_widgets.clear()
+        self._coordinate_list_widgets.clear()
+        self._name_labels.clear()
+        self._badge_labels.clear()
+        self._error_labels.clear()
+        self._field_containers.clear()
+
+    def _component_format(self, component_name: str, value: Any) -> str:
+        component = self._schema.fields_by_name.get(component_name)
+        if component is None:
+            return "" if value is None else str(value)
+        return format_field_value(component, value)
+
+    def _editor_visible_fields(self, template: EventTemplate) -> list[TemplateField]:
+        fields = list(template.visible_fields())
+        schema_field = self._schema.fields_by_name.get("frame")
+        if schema_field is None or any(item.name == "frame" for item in fields):
+            return fields
+        frame_field = TemplateField(
+            name="frame",
+            required=False,
+            visible=True,
+            order=0,
+            source=schema_field.source or "video",
+        )
+        for index, item in enumerate(fields):
+            if item.name == "half":
+                fields.insert(index + 1, frame_field)
+                return fields
+        for index, item in enumerate(fields):
+            if item.name == "time":
+                fields.insert(index, frame_field)
+                return fields
+        fields.insert(0, frame_field)
+        return fields
+
+    def _build_form(self, template: EventTemplate) -> None:
+        self._clear_form()
+        visible_fields = [
+            template_field
+            for template_field in self._editor_visible_fields(template)
+            if template_field.name in self._schema.fields_by_name
+        ]
+        split_index = -1
+        for index, template_field in enumerate(visible_fields):
+            if template_field.name in {"from_coordinates", "to_coordinates"}:
+                split_index = index
+        if split_index < 0:
+            core_fields = visible_fields
+            rest_fields: list[TemplateField] = []
+        else:
+            core_fields = visible_fields[: split_index + 1]
+            rest_fields = visible_fields[split_index + 1 :]
+        previous_focus: QWidget | None = None
+        for target_layout, fields in (
+            (self.core_form_layout, core_fields),
+            (self.form_layout, rest_fields),
+        ):
+            for template_field in fields:
+                previous_focus = self._add_form_field(target_layout, template_field, previous_focus)
+        self.scroll_area.verticalScrollBar().setValue(0)
+        self._update_badges()
+        self._apply_enabled_state()
+
+    def _add_form_field(
+        self,
+        target_layout: QFormLayout,
+        template_field: TemplateField,
+        previous_focus: QWidget | None,
+    ) -> QWidget:
+        name = template_field.name
+        schema_field = self._schema.field(name)
+        label_widget = QWidget(self.form_container)
+        label_widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        label_layout = QHBoxLayout(label_widget)
+        label_layout.setContentsMargins(0, 0, 0, 0)
+        label_layout.setSpacing(4)
+        name_label = QLabel(self._field_label(name, schema_field), label_widget)
+        label_layout.addWidget(name_label)
+        self._name_labels[name] = name_label
+        badge = _ShrinkableLabel("", label_widget)
+        badge.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        badge.setStyleSheet("color: #64748b; font-size: 11px;")
+        badge.ensurePolished()
+        badge_width = max(
+            badge.fontMetrics().horizontalAdvance(candidate)
+            for candidate in _badge_candidate_texts(template_field.source)
+        )
+        badge.set_stable_width(badge_width)
+        badge.setToolTip("Field source: automatic values can be filled from video or detections")
+        label_layout.addWidget(badge)
+        label_layout.addStretch(1)
+        self._badge_labels[name] = badge
+
+        container = QWidget(self.form_container)
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+        container_layout.setSpacing(2)
+        if schema_field.is_coordinate_pair:
+            x_name, y_name = schema_field.components
+            x_field = self._schema.fields_by_name.get(x_name)
+            y_field = self._schema.fields_by_name.get(y_name)
+            widget = CoordinatePairWidget(
+                name,
+                "x",
+                "y",
+                schema_field.unit,
+                container,
+            )
+            if x_field is not None:
+                widget.x_edit.setToolTip(
+                    f"{x_field.label} in {schema_field.unit or 'metres'} "
+                    "(type or drop a detection box)"
+                )
+            if y_field is not None:
+                widget.y_edit.setToolTip(
+                    f"{y_field.label} in {schema_field.unit or 'metres'} "
+                    "(type or drop a detection box)"
+                )
+            widget.edited.connect(partial(self._on_coordinate_edited, name))
+            widget.detectionDropped.connect(self._on_coordinate_dropped)
+            widget.statusMessage.connect(self._set_status)
+            self._coordinate_widgets[name] = widget
+            focus_widget: QWidget = widget.x_edit
+        elif schema_field.is_coordinate_list:
+            item_label = (
+                schema_field.name[:-1] if schema_field.name.endswith("s") else schema_field.name
+            ).replace("_", " ")
+            widget = CoordinateListWidget(
+                name,
+                item_label=item_label,
+                unit=schema_field.unit,
+                parent=container,
+            )
+            widget.setToolTip(
+                f"{schema_field.label}: type rows, or drag detection boxes onto this list"
+            )
+            widget.edited.connect(partial(self._on_coordinate_list_edited, name))
+            widget.detectionDropped.connect(self._on_coordinate_dropped)
+            widget.statusMessage.connect(self._set_status)
+            self._coordinate_list_widgets[name] = widget
+            focus_widget = widget.add_button
+        else:
+            widget, focus_widget = self._create_scalar_widget(name, schema_field, container)
+            self._field_widgets[name] = widget
+        container_layout.addWidget(widget)
+        error_label = QLabel("", container)
+        error_label.setWordWrap(True)
+        error_label.setStyleSheet("color: #b91c1c; font-size: 11px;")
+        error_label.setVisible(False)
+        container_layout.addWidget(error_label)
+        self._error_labels[name] = error_label
+        self._field_containers[name] = container
+        target_layout.addRow(label_widget, container)
+        if previous_focus is not None:
+            QWidget.setTabOrder(previous_focus, focus_widget)
+        return focus_widget
+
+    def _create_scalar_widget(
+        self, name: str, schema_field: SchemaField, parent: QWidget
+    ) -> tuple[QWidget, QWidget]:
+        field_type = schema_field.field_type
+        if field_type == "enum" or field_type == "boolean":
+            combo = QComboBox(parent)
+            combo.addItem("", None)
+            if field_type == "boolean":
+                combo.addItem("true", True)
+                combo.addItem("false", False)
+            else:
+                for choice in schema_field.choices:
+                    combo.addItem(self._choice_label(name, choice), choice)
+            _configure_scalar_width(combo)
+            combo.currentIndexChanged.connect(partial(self._on_scalar_changed, name))
+            return combo, combo
+        edit = QLineEdit(parent)
+        _configure_scalar_width(edit)
+        edit.textChanged.connect(partial(self._on_scalar_changed, name))
+        if field_type == "timestamp":
+            edit.setPlaceholderText("MM:SS")
+            edit.setToolTip("Match time in MM:SS format (legacy MM.SS input is also accepted)")
+        elif field_type == "integer":
+            edit.setPlaceholderText("whole number")
+        elif field_type == "float":
+            edit.setPlaceholderText("number")
+            if schema_field.unit:
+                edit.setToolTip(f"Value in {schema_field.unit}")
+        elif field_type == "json":
+            edit.setPlaceholderText("JSON object")
+        else:
+            edit.setPlaceholderText(schema_field.label.lower())
+        return edit, edit
+
+    def _choice_label(self, name: str, choice: Any) -> str:
+        if name == "team":
+            label = self._team_labels.get(str(choice))
+            if label and label != str(choice):
+                return f"{choice} — {label}"
+        return str(choice)
+
+    def set_team_labels(self, labels: dict[str, str] | None) -> None:
+        self._team_labels = (
+            {str(key): str(value) for key, value in labels.items() if str(value).strip()}
+            if labels
+            else {}
+        )
+        widget = self._field_widgets.get("team")
+        if not isinstance(widget, QComboBox):
+            return
+        blocked = widget.blockSignals(True)
+        try:
+            for index in range(widget.count()):
+                choice = widget.itemData(index)
+                if choice is None:
+                    continue
+                widget.setItemText(index, self._choice_label("team", choice))
+        finally:
+            widget.blockSignals(blocked)
+
+    def set_team_lineups(self, lineups: dict[str, object] | None) -> None:
+        normalized: dict[str, frozenset[str]] = {}
+        if isinstance(lineups, dict):
+            for team_id, players in lineups.items():
+                if isinstance(players, (str, bytes)):
+                    continue
+                try:
+                    cleaned = frozenset(
+                        str(player).strip() for player in players if str(player).strip()
+                    )
+                except TypeError:
+                    continue
+                if cleaned:
+                    normalized[str(team_id)] = cleaned
+        self._team_lineups = normalized
+        if hasattr(self, "save_button"):
+            self._refresh_validation_display()
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @property
+    def template(self) -> EventTemplate | None:
+        return self._active_template
+
+    @property
+    def video_context(self) -> VideoFrameContext | None:
+        return self._video_context
+
+    def current_record(self) -> EventRecord:
+        return self._draft
+
+    def current_event_type(self) -> str:
+        data = self.event_type_combo.currentData()
+        if isinstance(data, str) and data:
+            return data
+        return self._draft.event_type
+
+    def field_names_visible(self) -> list[str]:
+        if self._active_template is None:
+            return []
+        return [item.name for item in self._editor_visible_fields(self._active_template)]
+
+    def field_widget(self, name: str) -> QWidget | None:
+        if name in self._coordinate_widgets:
+            return self._coordinate_widgets[name]
+        if name in self._coordinate_list_widgets:
+            return self._coordinate_list_widgets[name]
+        return self._field_widgets.get(name)
+
+    def coordinate_widget(self, name: str) -> CoordinatePairWidget | None:
+        return self._coordinate_widgets.get(name)
+
+    def coordinate_list_widget(self, name: str) -> CoordinateListWidget | None:
+        return self._coordinate_list_widgets.get(name)
+
+    def field_label_widget(self, name: str) -> QLabel | None:
+        return self._name_labels.get(name)
+
+    def badge_text(self, name: str) -> str:
+        label = self._badge_labels.get(name)
+        return label.text() if label is not None else ""
+
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def request_save(self) -> None:
+        if self.save_button.isEnabled():
+            self._on_save_clicked()
+
+    def _can_delete_current(self) -> bool:
+        return (
+            self._project_enabled
+            and not self._busy
+            and self._mode == "edit"
+            and self._draft.id is not None
+        )
+
+    def request_delete(self) -> None:
+        if self._can_delete_current():
+            self._on_delete_clicked()
+
+    def is_project_enabled(self) -> bool:
+        return self._project_enabled
+
+    def set_project_enabled(self, enabled: bool) -> None:
+        self._project_enabled = bool(enabled)
+        self._apply_enabled_state()
+
+    def _apply_enabled_state(self) -> None:
+        can_edit = self._project_enabled and not self._busy
+        self.event_type_combo.setEnabled(can_edit)
+        self.save_button.setEnabled(can_edit)
+        self.clear_button.setEnabled(can_edit)
+        for widget in self._field_widgets.values():
+            widget.setEnabled(can_edit)
+        for widget in self._coordinate_widgets.values():
+            widget.setEnabled(can_edit)
+        for widget in self._coordinate_list_widgets.values():
+            widget.setEnabled(can_edit)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = bool(busy)
+        self._apply_enabled_state()
+
+    def refresh_active_template(self) -> None:
+        self._refresh_event_type_labels()
+        if self._mode != "new":
+            return
+        event_type = self._draft.event_type
+        template = self._template_for_type(event_type)
+        if template is None:
+            return
+        self._player_fill_target = None
+        self._active_template = template
+        self._build_form(template)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+
+    def _refresh_event_type_labels(self) -> None:
+        self._updating = True
+        try:
+            for template in self._templates.all_templates():
+                index = self.event_type_combo.findData(template.event_type)
+                if index >= 0:
+                    self.event_type_combo.setItemText(index, template.label)
+        finally:
+            self._updating = False
+
+    def _select_event_type_combo(self, event_type: str) -> None:
+        index = self.event_type_combo.findData(event_type)
+        blocked = self.event_type_combo.blockSignals(True)
+        try:
+            if index >= 0:
+                self.event_type_combo.setCurrentIndex(index)
+        finally:
+            self.event_type_combo.blockSignals(blocked)
+
+    def _template_for_type(self, event_type: str) -> EventTemplate | None:
+        template = self._templates.maybe_get(event_type)
+        return template
+
+    def _apply_template_defaults(self, draft: EventRecord, template: EventTemplate) -> EventRecord:
+        values: dict[str, Any] = {}
+        for template_field in template.fields:
+            if template_field.default is not None and draft.get_value(template_field.name) is None:
+                values[template_field.name] = template_field.default
+        return draft.set_values(values) if values else draft
+
+    def _default_score_for_event_type(self, event_type: str, template: EventTemplate) -> int | None:
+        defaults = {
+            "pass": 1,
+            "dribble": 1,
+            "penalty": 1,
+            "shot": 0,
+            "cross": 0,
+        }
+        if event_type not in defaults:
+            return None
+        score_field = self._schema.fields_by_name.get("score")
+        if score_field is None:
+            return None
+        allowed = score_field.constraints.get("allowed_event_types")
+        if isinstance(allowed, list) and event_type not in allowed:
+            return None
+        if not any(
+            template_field.name == "score" and template_field.visible
+            for template_field in template.fields
+        ):
+            return None
+        return defaults[event_type]
+
+    def _apply_default_score(
+        self, draft: EventRecord, event_type: str, template: EventTemplate
+    ) -> EventRecord:
+        if draft.get_value("score") is not None:
+            return draft
+        default_score = self._default_score_for_event_type(event_type, template)
+        if default_score is None:
+            return draft
+        return draft.set_values({"score": default_score})
+
+    def start_new_event(
+        self,
+        context: VideoFrameContext | None = None,
+        event_type: str | None = None,
+        *,
+        focus_field: bool = True,
+    ) -> None:
+        self._errors_visible = False
+        self._parse_errors.clear()
+        self._manual_fields.clear()
+        self._auto_filled_fields.clear()
+        self._player_fill_target = None
+        if context is not None:
+            self._video_context = context
+        normalized = event_type or (self._schema.event_types[0] if self._schema.event_types else "")
+        try:
+            normalized = self._schema.normalize_event_type(normalized)
+        except ValueError:
+            normalized = self._schema.event_types[0] if self._schema.event_types else ""
+        template = self._template_for_type(normalized)
+        if template is None and self._schema.event_types:
+            normalized = self._schema.event_types[0]
+            template = self._template_for_type(normalized)
+        if template is None:
+            raise ValueError("No event templates are available for new events")
+        self._mode = "new"
+        self._active_template = template
+        draft = EventRecord(half=None, match_time_ms=None, event_type=normalized)
+        draft = self._apply_template_defaults(draft, template)
+        draft = self._apply_default_score(draft, normalized, template)
+        if self._last_team is not None and any(
+            field.name == "team" and field.visible for field in template.fields
+        ):
+            draft = draft.set_values({"team": self._last_team})
+        if context is not None:
+            draft = draft.set_values(
+                {"half": context.half, "time": context.match_time_ms}
+            ).with_metadata(
+                video_elapsed_ms=context.elapsed_ms,
+                frame_index=context.frame_index,
+                video_pts=context.pts,
+                video_time_base=context.time_base,
+            )
+        else:
+            draft = draft.with_metadata(
+                video_elapsed_ms=None,
+                frame_index=None,
+                video_pts=None,
+                video_time_base=None,
+            )
+        self._draft = draft
+        self._select_event_type_combo(normalized)
+        self._build_form(template)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+        self._apply_enabled_state()
+        if focus_field:
+            self._focus_first_field()
+
+    def load_event(self, record: EventRecord, template: EventTemplate) -> None:
+        self._errors_visible = False
+        self._parse_errors.clear()
+        self._manual_fields.clear()
+        self._auto_filled_fields.clear()
+        self._player_fill_target = None
+        self._mode = "edit"
+        self._active_template = template
+        self._draft = record
+        if record.team is not None:
+            self._last_team = record.team
+        self._select_event_type_combo(record.event_type)
+        self._build_form(template)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+        self._apply_enabled_state()
+        self._focus_first_field()
+
+    def prepare_next_event_after_save(
+        self,
+        previous: EventRecord,
+        context: VideoFrameContext | None = None,
+    ) -> None:
+        if previous.team is not None:
+            self._last_team = previous.team
+        self.start_new_event(context=context, event_type=previous.event_type, focus_field=False)
+        values: dict[str, Any] = {}
+        if previous.team is not None:
+            values["team"] = previous.team
+        if previous.to_player is not None and previous.event_type != "substitution":
+            values["from"] = previous.to_player
+        if previous.half is not None and previous.match_time_ms is not None:
+            values["half"] = previous.half
+            values["time"] = previous.match_time_ms
+        if values:
+            self._draft = self._draft.set_values(values)
+        if previous.half is not None and previous.match_time_ms is not None:
+            self._draft = self._draft.with_metadata(
+                video_elapsed_ms=previous.video_elapsed_ms,
+                frame_index=previous.frame_index,
+                video_pts=previous.video_pts,
+                video_time_base=previous.video_time_base,
+            )
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+        focused = QApplication.focusWidget()
+        if focused is not None and (focused is self or self.isAncestorOf(focused)):
+            focused.clearFocus()
+
+    def set_video_context(self, context: VideoFrameContext | None) -> None:
+        self._video_context = context
+
+    def _apply_context_to_draft(self, context: VideoFrameContext) -> None:
+        self._draft = self._draft.set_values(
+            {"half": context.half, "time": context.match_time_ms}
+        ).with_metadata(
+            video_elapsed_ms=context.elapsed_ms,
+            frame_index=context.frame_index,
+            video_pts=context.pts,
+            video_time_base=context.time_base,
+        )
+        self._manual_fields.discard("half")
+        self._manual_fields.discard("time")
+        self._manual_fields.discard("frame")
+        self._parse_errors.pop("half", None)
+        self._parse_errors.pop("time", None)
+        self._parse_errors.pop("frame", None)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+
+    def apply_current_video_frame(self) -> None:
+        context = self._video_context
+        if context is None:
+            self._set_status("No video frame is available.")
+            return
+        if self._busy:
+            return
+        self._apply_context_to_draft(context)
+        self._errors_visible = True
+        self._update_badges()
+        self._refresh_validation_display()
+        clock = format_clock(context.match_time_ms)
+        self._set_status(f"Half and match time set from current video frame ({clock}).")
+
+    def sync_to_video_context(self, *, highlight: bool = False) -> bool:
+        context = self._video_context
+        if context is None or self._busy:
+            return False
+        self._apply_context_to_draft(context)
+        if highlight:
+            self._highlight_aligned_time_fields()
+        return True
+
+    def _highlight_aligned_time_fields(self) -> None:
+        highlighted = {
+            name
+            for name in ("frame", "time")
+            if isinstance(self._field_widgets.get(name), QLineEdit)
+        }
+        self._highlight_timer.stop()
+        self._highlight_fade_timer.stop()
+        self._highlight_fade_elapsed_ms = 0
+        self._highlighted_fields = highlighted
+        for name in highlighted:
+            widget = self._field_widgets.get(name)
+            if isinstance(widget, QLineEdit) and name not in self._highlight_base_palettes:
+                self._highlight_base_palettes[name] = QPalette(widget.palette())
+        if highlighted:
+            self._highlight_timer.start(ALIGN_HIGHLIGHT_MS)
+        self._refresh_validation_display()
+
+    def _start_alignment_highlight_fade(self) -> None:
+        self._highlight_timer.stop()
+        if not self._highlighted_fields:
+            return
+        self._highlight_fade_elapsed_ms = 0
+        self._highlight_fade_timer.start(ALIGN_HIGHLIGHT_FADE_INTERVAL_MS)
+
+    def _advance_alignment_highlight_fade(self) -> None:
+        if not self._highlighted_fields:
+            self._highlight_fade_timer.stop()
+            return
+        self._highlight_fade_elapsed_ms += ALIGN_HIGHLIGHT_FADE_INTERVAL_MS
+        if self._highlight_fade_elapsed_ms >= ALIGN_HIGHLIGHT_FADE_MS:
+            self._highlight_fade_timer.stop()
+            self._highlighted_fields.clear()
+            self._refresh_validation_display()
+            return
+        self._refresh_validation_display()
+
+    def _highlight_strength(self) -> float:
+        if self._highlight_fade_elapsed_ms <= 0:
+            return 1.0
+        progress = self._highlight_fade_elapsed_ms / ALIGN_HIGHLIGHT_FADE_MS
+        return max(0.0, 1.0 - progress)
+
+    @staticmethod
+    def _blend_highlight_color(highlight: QColor, base: QColor, strength: float) -> QColor:
+        clamped = max(0.0, min(1.0, strength))
+        return QColor(
+            round(base.red() + (highlight.red() - base.red()) * clamped),
+            round(base.green() + (highlight.green() - base.green()) * clamped),
+            round(base.blue() + (highlight.blue() - base.blue()) * clamped),
+        )
+
+    def _apply_highlight_palette(self, name: str, widget: QLineEdit, strength: float) -> None:
+        base = self._highlight_base_palettes.get(name)
+        if base is None:
+            base = QPalette(widget.palette())
+            self._highlight_base_palettes[name] = base
+        palette = QPalette(base)
+        palette.setColor(
+            QPalette.ColorRole.Base,
+            self._blend_highlight_color(
+                _ALIGN_HIGHLIGHT_BACKGROUND,
+                base.color(QPalette.ColorRole.Base),
+                strength,
+            ),
+        )
+        palette.setColor(
+            QPalette.ColorRole.Text,
+            self._blend_highlight_color(
+                _ALIGN_HIGHLIGHT_TEXT,
+                base.color(QPalette.ColorRole.Text),
+                strength,
+            ),
+        )
+        widget.setPalette(palette)
+
+    def _restore_highlight_palette(self, name: str, widget: QLineEdit) -> None:
+        original = self._highlight_base_palettes.pop(name, None)
+        if original is not None:
+            widget.setPalette(original)
+
+    def _on_event_type_changed(self, _index: int) -> None:
+        if self._updating or self._busy:
+            return
+        new_type = self.event_type_combo.currentData()
+        if not isinstance(new_type, str) or not new_type:
+            return
+        template = self._template_for_type(new_type)
+        if template is None:
+            self._set_status(f"No template defined for event type {new_type!r}.")
+            self._select_event_type_combo(self._draft.event_type)
+            return
+        self._active_template = template
+        self._player_fill_target = None
+        old_type = self._draft.event_type
+        self._draft = self._draft.set_values({"event": new_type})
+        if self._draft.event_type != old_type:
+            self._draft = self._apply_template_defaults(self._draft, template)
+            template_sets_score = any(
+                template_field.name == "score" and template_field.default is not None
+                for template_field in template.fields
+            )
+            if (
+                not template_sets_score
+                and "score" not in self._manual_fields
+                and (self._mode == "new" or self._draft.get_value("score") is None)
+            ):
+                default_score = self._default_score_for_event_type(new_type, template)
+                self._draft = self._draft.set_values({"score": default_score})
+        self._parse_errors.clear()
+        self._build_form(template)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+
+    def _sync_widgets_from_draft(self) -> None:
+        if self._active_template is None:
+            return
+        self._updating = True
+        try:
+            for template_field in self._editor_visible_fields(self._active_template):
+                name = template_field.name
+                if name not in self._schema.fields_by_name:
+                    continue
+                schema_field = self._schema.field(name)
+                if schema_field.is_coordinate_pair and name in self._coordinate_widgets:
+                    x_name, y_name = schema_field.components
+                    widget = self._coordinate_widgets[name]
+                    widget.set_values(
+                        self._component_format(x_name, self._draft.get_value(x_name)),
+                        self._component_format(y_name, self._draft.get_value(y_name)),
+                    )
+                    continue
+                if schema_field.is_coordinate_list and name in self._coordinate_list_widgets:
+                    value = self._draft.get_value(name)
+                    self._coordinate_list_widgets[name].set_pairs(
+                        value if isinstance(value, (list, tuple)) else None
+                    )
+                    continue
+                widget = self._field_widgets.get(name)
+                if widget is None:
+                    continue
+                value = self._draft.get_value(name)
+                if isinstance(widget, QComboBox):
+                    if value is None:
+                        widget.setCurrentIndex(0)
+                    else:
+                        index = widget.findData(value)
+                        widget.setCurrentIndex(index if index >= 0 else 0)
+                elif isinstance(widget, QLineEdit):
+                    widget.setText(format_field_value(schema_field, value))
+        finally:
+            self._updating = False
+        self._update_badges()
+
+    def _update_badges(self) -> None:
+        if self._active_template is None:
+            return
+        for template_field in self._editor_visible_fields(self._active_template):
+            label = self._badge_labels.get(template_field.name)
+            if label is None:
+                continue
+            source = template_field.source
+            base = _SOURCE_TEXT.get(source, source)
+            if template_field.name in self._manual_fields:
+                if source in {"video", "detection"}:
+                    label.setText(f"{base} (manual override)")
+                else:
+                    label.setText("manual *")
+            elif template_field.name in self._auto_filled_fields:
+                label.setText(_SOURCE_TEXT["detection"])
+            else:
+                label.setText(base)
+
+    def _on_scalar_changed(self, name: str, *_args: Any) -> None:
+        if self._updating or self._busy:
+            return
+        widget = self._field_widgets.get(name)
+        if widget is None:
+            return
+        schema_field = self._schema.field(name)
+        self._manual_fields.add(name)
+        if name in self._highlighted_fields:
+            self._highlighted_fields.discard(name)
+            if not self._highlighted_fields:
+                self._highlight_timer.stop()
+                self._highlight_fade_timer.stop()
+                self._highlight_fade_elapsed_ms = 0
+        if name in {"from", "to"}:
+            self._player_fill_target = "to" if name == "from" else "from"
+        if isinstance(widget, QComboBox):
+            value = widget.currentData()
+            self._parse_errors.pop(name, None)
+        else:
+            assert isinstance(widget, QLineEdit)
+            try:
+                value = parse_field_text(schema_field, widget.text())
+                self._parse_errors.pop(name, None)
+            except ValueError as exc:
+                self._parse_errors[name] = str(exc)
+                self._errors_visible = True
+                self._update_badges()
+                self._refresh_validation_display()
+                return
+        if name == "team" and value is not None:
+            self._last_team = value
+        self._draft = self._draft.set_values({name: value})
+        self._errors_visible = True
+        self._update_badges()
+        self._refresh_validation_display()
+
+    def _parse_coordinate_widget(self, name: str) -> tuple[Any, Any] | None:
+        schema_field = self._schema.field(name)
+        widget = self._coordinate_widgets[name]
+        x_name, y_name = schema_field.components
+        x_text, y_text = widget.texts()
+        errors: list[str] = []
+        x_value: Any = None
+        y_value: Any = None
+        x_field = self._schema.fields_by_name.get(x_name)
+        y_field = self._schema.fields_by_name.get(y_name)
+        try:
+            if x_field is None:
+                raise ValueError("unknown x component")
+            x_value = parse_field_text(x_field, x_text)
+        except ValueError as exc:
+            errors.append(f"x: {exc}")
+        try:
+            if y_field is None:
+                raise ValueError("unknown y component")
+            y_value = parse_field_text(y_field, y_text)
+        except ValueError as exc:
+            errors.append(f"y: {exc}")
+        if errors:
+            self._parse_errors[name] = "; ".join(errors)
+            return None
+        self._parse_errors.pop(name, None)
+        return x_value, y_value
+
+    def _on_coordinate_edited(self, name: str) -> None:
+        if self._updating or self._busy:
+            return
+        self._manual_fields.add(name)
+        parsed = self._parse_coordinate_widget(name)
+        self._errors_visible = True
+        if parsed is not None:
+            schema_field = self._schema.field(name)
+            x_name, y_name = schema_field.components
+            self._draft = self._draft.set_values({x_name: parsed[0], y_name: parsed[1]})
+        self._update_badges()
+        self._refresh_validation_display()
+
+    @staticmethod
+    def _parse_list_coordinate_text(text: str, bound: float, label: str) -> float:
+        try:
+            value = float(text.strip())
+        except ValueError as exc:
+            raise ValueError(f"{label} must be a number") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"{label} must be a finite number")
+        if value < 0 or value > bound:
+            raise ValueError(f"{label} must be between 0 and {bound:g} m")
+        return value
+
+    def _on_coordinate_list_edited(self, name: str) -> None:
+        if self._updating or self._busy:
+            return
+        schema_field = self._schema.field(name)
+        widget = self._coordinate_list_widgets[name]
+        bound_x, bound_y = schema_field.bounds or (105.0, 68.0)
+        pairs: list[list[float]] = []
+        errors: list[str] = []
+        for index, (x_text, y_text) in enumerate(widget.pairs_text(), start=1):
+            x_stripped = x_text.strip()
+            y_stripped = y_text.strip()
+            if not x_stripped and not y_stripped:
+                continue
+            if not x_stripped or not y_stripped:
+                errors.append(f"item {index}: requires both x and y coordinates")
+                continue
+            try:
+                x_value = self._parse_list_coordinate_text(x_stripped, bound_x, "x")
+                y_value = self._parse_list_coordinate_text(y_stripped, bound_y, "y")
+            except ValueError as exc:
+                errors.append(f"item {index}: {exc}")
+                continue
+            pairs.append([x_value, y_value])
+        self._manual_fields.add(name)
+        self._errors_visible = True
+        if errors:
+            self._parse_errors[name] = "; ".join(errors)
+            self._update_badges()
+            self._refresh_validation_display()
+            return
+        self._parse_errors.pop(name, None)
+        self._draft = self._draft.set_values({name: pairs or None})
+        self._update_badges()
+        self._refresh_validation_display()
+
+    def _on_coordinate_dropped(self, name: str, payload: object) -> None:
+        if not isinstance(payload, DetectionDragPayload):
+            return
+        self.handle_detection_drop(name, payload)
+
+    def handle_detection_drop(self, field_name: str, payload: DetectionDragPayload) -> bool:
+        if self._busy:
+            return False
+        is_list = field_name in self._coordinate_list_widgets
+        if field_name not in self._coordinate_widgets and not is_list:
+            return False
+        if payload.pitch_coordinates is None:
+            self._set_status(
+                f"{payload.kind.title()} {payload.source_id} has no pitch coordinates "
+                "(calibration unavailable); coordinates were not filled."
+            )
+            return False
+        field = self._schema.field(field_name)
+        if is_list:
+            x_value, y_value = payload.pitch_coordinates
+            current = self._draft.get_value(field_name)
+            pairs = [
+                [float(pair[0]), float(pair[1])]
+                for pair in (current if isinstance(current, (list, tuple)) else [])
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+            ]
+            pairs.append([float(x_value), float(y_value)])
+            self._draft = self._draft.set_values({field_name: pairs})
+            self._manual_fields.add(field_name)
+            self._parse_errors.pop(field_name, None)
+            self._sync_widgets_from_draft()
+            self._refresh_validation_display()
+            self._set_status(
+                f"{field.label} added from {payload.kind.title()} {payload.source_id} "
+                f"({format_number(x_value)}, {format_number(y_value)}) m via drag-and-drop."
+            )
+            return True
+        x_name, y_name = field.components
+        x_value, y_value = payload.pitch_coordinates
+        self._draft = self._draft.set_values({x_name: x_value, y_name: y_value})
+        self._manual_fields.add(field_name)
+        self._parse_errors.pop(field_name, None)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+        self._set_status(
+            f"{field.label} filled from {payload.kind.title()} {payload.source_id} "
+            f"({format_number(x_value)}, {format_number(y_value)}) m via drag-and-drop."
+        )
+        return True
+
+    def _auto_fill_candidates(self) -> list[TemplateField]:
+        if self._active_template is None:
+            return []
+        candidates: list[TemplateField] = []
+        for template_field in self._editor_visible_fields(self._active_template):
+            if not template_field.auto_fill_on_select:
+                continue
+            schema_field = self._schema.fields_by_name.get(template_field.name)
+            if schema_field is not None and schema_field.is_coordinate_pair:
+                candidates.append(template_field)
+        return candidates
+
+    def _coordinate_pair_is_empty(self, field_name: str) -> bool:
+        field = self._schema.field(field_name)
+        x_name, y_name = field.components
+        return self._draft.get_value(x_name) is None and self._draft.get_value(y_name) is None
+
+    def fill_coordinates_from_detection(
+        self, pitch_coordinates: tuple[float, float] | None, detection_label: str
+    ) -> tuple[bool, str]:
+        if self._mode != "new" or self._active_template is None:
+            return False, ""
+        candidates = self._auto_fill_candidates()
+        if not candidates:
+            return False, ""
+        available = [item for item in candidates if item.name not in self._manual_fields]
+        if not available:
+            field = self._schema.field(candidates[0].name)
+            return (
+                False,
+                f"{field.label} kept because it was manually edited; "
+                "drag the detection box onto the field to replace it.",
+            )
+        target = next(
+            (item for item in available if self._coordinate_pair_is_empty(item.name)),
+            available[0],
+        )
+        field = self._schema.field(target.name)
+        if pitch_coordinates is None:
+            return (
+                False,
+                f"{detection_label} has no pitch coordinates (calibration unavailable); "
+                f"{field.label} was not auto-filled.",
+            )
+        x_value, y_value = pitch_coordinates
+        x_name, y_name = field.components
+        self._draft = self._draft.set_values({x_name: x_value, y_name: y_value})
+        self._auto_filled_fields.add(target.name)
+        self._parse_errors.pop(target.name, None)
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+        message = (
+            f"{field.label} auto-filled from {detection_label} "
+            f"({format_number(x_value)}, {format_number(y_value)}) m."
+        )
+        next_target = next(
+            (
+                item
+                for item in available
+                if item.name != target.name and self._coordinate_pair_is_empty(item.name)
+            ),
+            None,
+        )
+        if next_target is not None:
+            next_field = self._schema.field(next_target.name)
+            message += f" Next click fills {next_field.label}."
+        return True, message
+
+    def _player_fill_candidates(self) -> list[str]:
+        if self._active_template is None:
+            return []
+        visible = {
+            template_field.name
+            for template_field in self._editor_visible_fields(self._active_template)
+        }
+        return [name for name in ("from", "to") if name in visible]
+
+    def fill_player_number(self, player_id: str, team_id: str | None = None) -> bool:
+        if self._busy or not self._project_enabled:
+            return False
+        candidates = self._player_fill_candidates()
+        if not candidates:
+            self._set_status("This event type has no player number fields to fill.")
+            return False
+        target = self._player_fill_target if self._player_fill_target in candidates else None
+        empty = [name for name in candidates if self._draft.get_value(name) is None]
+        if target is not None and target in empty:
+            pass
+        elif empty:
+            target = empty[0]
+        elif target is None:
+            target = candidates[0]
+        schema_field = self._schema.field(target)
+        try:
+            value = parse_field_text(schema_field, str(player_id))
+        except ValueError as exc:
+            self._set_status(f"Could not fill {self._field_label(target, schema_field)}: {exc}")
+            return False
+        self._draft = self._draft.set_values({target: value})
+        self._manual_fields.add(target)
+        self._parse_errors.pop(target, None)
+        remaining = [name for name in candidates if name != target]
+        self._player_fill_target = remaining[0] if remaining else target
+        self._sync_widgets_from_draft()
+        self._refresh_validation_display()
+        source = f"Team {team_id} formation" if team_id else "formation"
+        label = self._field_label(target, schema_field)
+        message = f"{label} set to {player_id} from {source}."
+        if remaining:
+            next_field = self._schema.field(self._player_fill_target)
+            message += (
+                f" Next click fills {self._field_label(self._player_fill_target, next_field)}."
+            )
+        self._set_status(message)
+        return True
+
+    def _player_lineup_issues(self, existing_fields: set[str]) -> list[ValidationIssue]:
+        if self._active_template is None or self._draft.team is None:
+            return []
+        roster = self._team_lineups.get(str(self._draft.team))
+        if not roster:
+            return []
+        visible = {item.name for item in self._editor_visible_fields(self._active_template)}
+        event_type = str(self._draft.event_type or "").strip().lower()
+        if event_type in {"substitution", "sub"}:
+            if self._mode == "edit":
+                return []
+            names: tuple[str, ...] = ("from",)
+        else:
+            names = ("from", "to")
+        issues: list[ValidationIssue] = []
+        for name in names:
+            if name not in visible or name in existing_fields or name in self._parse_errors:
+                continue
+            value = self._draft.get_value(name)
+            if value is None or str(value).strip() in roster:
+                continue
+            issues.append(
+                ValidationIssue(
+                    name,
+                    f"{value} is not in the Team {self._draft.team} config lineup",
+                )
+            )
+        return issues
+
+    def validate_draft(self) -> list[ValidationIssue]:
+        issues = [
+            ValidationIssue(field=name, message=message)
+            for name, message in self._parse_errors.items()
+        ]
+        if self._active_template is not None:
+            issues.extend(validate_event_record(self._draft, self._schema, self._active_template))
+        else:
+            issues.extend(validate_event_record(self._draft, self._schema))
+        existing_fields = {issue.field for issue in issues}
+        issues.extend(self._player_lineup_issues(existing_fields))
+        return issues
+
+    def _format_issue_for_field(self, name: str, issue: ValidationIssue) -> str:
+        if issue.field == name:
+            return issue.message
+        schema_field = self._schema.fields_by_name.get(issue.field)
+        if schema_field is not None:
+            return f"{self._field_label(issue.field, schema_field)}: {issue.message}"
+        return f"{issue.field}: {issue.message}" if issue.field else issue.message
+
+    def _field_label(self, name: str, schema_field: SchemaField) -> str:
+        event_type = self._draft.event_type if self._draft is not None else None
+        if event_type == "substitution":
+            if name == "from":
+                return "Player out"
+            if name == "to":
+                return "Player in"
+        return schema_field.label
+
+    def _format_issue_for_status(self, issue: ValidationIssue) -> str:
+        if not issue.field:
+            return issue.message
+        schema_field = self._schema.fields_by_name.get(issue.field)
+        if schema_field is None:
+            return f"{issue.field}: {issue.message}"
+        return f"{self._field_label(issue.field, schema_field)}: {issue.message}"
+
+    def _issues_for_visible_field(self, name: str, issues: list[ValidationIssue]) -> list[str]:
+        schema_field = self._schema.fields_by_name.get(name)
+        matching_fields = {name}
+        if schema_field is not None and schema_field.is_coordinate_pair:
+            matching_fields.update(schema_field.components)
+        messages: list[str] = []
+        for issue in issues:
+            if issue.field in matching_fields:
+                messages.append(self._format_issue_for_field(name, issue))
+        return messages
+
+    def _refresh_validation_display(self) -> None:
+        issues = self.validate_draft()
+        visible_issues = issues if self._errors_visible else []
+        self._show_validation_issues(visible_issues)
+
+    def _show_validation_issues(self, visible_issues: list[ValidationIssue]) -> None:
+        if self._active_template is not None:
+            for template_field in self._editor_visible_fields(self._active_template):
+                name = template_field.name
+                messages = self._issues_for_visible_field(name, visible_issues)
+                error_label = self._error_labels.get(name)
+                if error_label is not None:
+                    error_label.setText("\n".join(messages))
+                    error_label.setVisible(bool(messages))
+                widget = (
+                    self._coordinate_widgets.get(name)
+                    or self._coordinate_list_widgets.get(name)
+                    or self._field_widgets.get(name)
+                )
+                if isinstance(widget, (CoordinatePairWidget, CoordinateListWidget)):
+                    widget.set_invalid(bool(messages))
+                elif isinstance(widget, (QLineEdit, QComboBox)):
+                    if isinstance(widget, QLineEdit):
+                        if name in self._highlighted_fields and not messages:
+                            self._apply_highlight_palette(name, widget, self._highlight_strength())
+                        else:
+                            self._restore_highlight_palette(name, widget)
+                    widget.setStyleSheet(_INVALID_STYLE if messages else "")
+
+    def validation_errors(self) -> list[str]:
+        return [str(issue) for issue in self.validate_draft()]
+
+    def field_error_text(self, name: str) -> str:
+        label = self._error_labels.get(name)
+        return label.text() if label is not None else ""
+
+    def _set_status(self, message: str) -> None:
+        self.statusMessage.emit(message)
+
+    def _focus_first_field(self) -> None:
+        for widget in self._field_widgets.values():
+            if isinstance(widget, QLineEdit) and widget.isEnabled():
+                widget.setFocus(Qt.FocusReason.OtherFocusReason)
+                return
+        for widget in self._coordinate_widgets.values():
+            widget.x_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
+        for widget in self._coordinate_list_widgets.values():
+            widget.focus_first()
+            return
+        self.event_type_combo.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _on_save_clicked(self) -> None:
+        if self._busy:
+            return
+        self._errors_visible = True
+        self._refresh_validation_display()
+        issues = self.validate_draft()
+        if issues:
+            first_field = issues[0].field
+            widget = (
+                self._coordinate_widgets.get(first_field)
+                or self._coordinate_list_widgets.get(first_field)
+                or self._field_widgets.get(first_field)
+            )
+            if isinstance(widget, CoordinatePairWidget):
+                widget.x_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            elif isinstance(widget, CoordinateListWidget):
+                widget.focus_first()
+            elif widget is not None:
+                widget.setFocus(Qt.FocusReason.OtherFocusReason)
+            reasons = "; ".join(self._format_issue_for_status(issue) for issue in issues)
+            self._set_status(f"Cannot save: {reasons}")
+            return
+        record = self._draft
+        if self._mode == "new":
+            record = record.with_metadata(
+                id=None,
+                project_id=None,
+                template_version=None,
+                template_snapshot=None,
+            )
+        self.saveRequested.emit(record)
+
+    def _on_clear_clicked(self) -> None:
+        if self._busy:
+            return
+        self.start_new_event(context=self._video_context)
+        self._set_status("Draft cleared — new event form.")
+        self.draftCleared.emit()
+
+    def _on_jump_backward_clicked(self) -> None:
+        self.jumpRequested.emit(-5.0)
+
+    def _on_jump_forward_clicked(self) -> None:
+        self.jumpRequested.emit(5.0)
+
+    def _on_delete_clicked(self) -> None:
+        if not self._can_delete_current():
+            return
+        self.deleteRequested.emit(self._draft.id, self._draft.record_version)
