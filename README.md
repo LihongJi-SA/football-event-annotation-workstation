@@ -109,7 +109,7 @@ src/pipeline/weights/
 └── osnet_x0_25_msmt17.pt
 ```
 
-> Without the weights, **Match Queue / Process Match** fails; manual annotation is unaffected.
+> Without the weights, **Match Panel / Process Match** fails; manual annotation is unaffected.
 
 #### 4.3 Configure FFmpeg (If Needed)
 
@@ -162,7 +162,7 @@ If the new device does not have the pipeline environment, FFmpeg, or model weigh
 uv run python src/main.py --no-infer 1
 ```
 
-This mode completely disables match processing, Match Queue, and device monitoring, while keeping manual annotation, video playback, loading existing annotation JSON, CSV/JSON import and export, and other desktop features. Open a fixed-layout match project folder through **Project Folder...** in the toolbar.
+This mode completely disables match processing, Match Panel, and device monitoring, while keeping manual annotation, video playback, loading existing annotation JSON, CSV/JSON import and export, and other desktop features. Open a fixed-layout match project folder through **Project Folder...** in the toolbar.
 
 ---
 
@@ -178,13 +178,14 @@ Open a directory containing videos, database, and annotation files directly.
 
 ```text
 match-project/
+├── data/
+│   ├── project.sqlite              # Created automatically when opening/creating a project
+│   └── config.json                 # Optional: team names, starting lineup, and other configuration
 ├── input/
 │   ├── videos/
 │   │   ├── first-half.mp4
 │   │   └── second-half.mp4
-│   ├── events/
-│   │   └── project.sqlite          # Created automatically when opening/creating a project
-│   └── config.json                 # Optional: team names, formation, and other configuration
+│   └── events/                     # Event CSV files
 └── output/
     ├── annotation/
     │   ├── first_half/
@@ -301,7 +302,7 @@ src/
 │   ├── detection/           # Detection loading, pitch stabilization, coordinate transforms
 │   ├── export/              # CSV / JSON / shot.json export
 │   ├── history/             # Undo and redo
-│   ├── processing/          # Live processing, Match Queue, device monitoring
+│   ├── processing/          # Live processing, Match Panel, device monitoring
 │   ├── ui/                  # Editor, table, timeline, dialogs
 │   └── video/               # Decoding, cache, playback control
 └── pipeline/                # Inference pipeline organized by function
@@ -435,7 +436,7 @@ src/pipeline/weights/
 └── osnet_x0_25_msmt17.pt
 ```
 
-> 缺少权重时，**Match Queue / Process Match** 会失败；这不影响手工标注功能。
+> 缺少权重时，**Match Panel / Process Match** 会失败；这不影响手工标注功能。
 
 #### 4.3 配置 FFmpeg（如有需要）
 
@@ -488,7 +489,7 @@ uv run python src/main.py
 uv run python src/main.py --no-infer 1
 ```
 
-该模式会完全屏蔽比赛处理、Match Queue 和设备监控功能，但保留手工标注、视频回放、已有标注 JSON 加载、CSV/JSON 导入导出等能力。通过工具栏的 **Project Folder...** 选择固定结构的比赛项目文件夹即可。
+该模式会完全屏蔽比赛处理、Match Panel 和设备监控功能，但保留手工标注、视频回放、已有标注 JSON 加载、CSV/JSON 导入导出等能力。通过工具栏的 **Project Folder...** 选择固定结构的比赛项目文件夹即可。
 
 ---
 
@@ -504,13 +505,14 @@ uv run python src/main.py --no-infer 1
 
 ```text
 match-project/
+├── data/
+│   ├── project.sqlite              # 打开/新建项目时自动创建
+│   └── config.json                 # 可选：球队名称、首发阵容等配置
 ├── input/
 │   ├── videos/
 │   │   ├── first-half.mp4
 │   │   └── second-half.mp4
-│   ├── events/
-│   │   └── project.sqlite          # 打开/新建项目时自动创建
-│   └── config.json                 # 可选：球队名称、阵型等配置
+│   └── events/                     # 事件 CSV 文件
 └── output/
     ├── annotation/
     │   ├── first_half/
@@ -627,7 +629,7 @@ src/
 │   ├── detection/           # 检测加载、球场稳定、坐标转换
 │   ├── export/              # CSV / JSON / shot.json 导出
 │   ├── history/             # 撤销重做
-│   ├── processing/          # 实时处理、Match Queue、设备监控
+│   ├── processing/          # 实时处理、Match Panel、设备监控
 │   ├── ui/                  # 编辑器、表格、时间轴、对话框
 │   └── video/               # 解码、缓存、回放控制
 └── pipeline/                # 按功能拆分的推理管线

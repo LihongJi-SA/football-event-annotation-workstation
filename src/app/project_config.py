@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 TEAM_IDS = ("1", "2")
+PROJECT_DATA_DIRNAME = "data"
 
 
 def _load_config(path: Path) -> dict | None:
@@ -33,7 +34,11 @@ def _ancestor_roots(root: Path) -> list[Path]:
 def find_project_config(project_root: str | Path) -> tuple[Path | None, dict]:
     root = Path(project_root)
     for ancestor in _ancestor_roots(root):
-        candidates = (ancestor / "config.json", ancestor / "input" / "config.json")
+        candidates = (
+            ancestor / PROJECT_DATA_DIRNAME / "config.json",
+            ancestor / "config.json",
+            ancestor / "input" / "config.json",
+        )
         for candidate in candidates:
             if not candidate.is_file():
                 continue
@@ -73,7 +78,7 @@ def editable_config_path(project_root: str | Path) -> Path:
             pass
     structured = (root / "input").is_dir() and (root / "output").is_dir()
     if structured:
-        return root / "input" / "config.json"
+        return root / PROJECT_DATA_DIRNAME / "config.json"
     return root / "config.json"
 
 

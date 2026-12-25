@@ -48,7 +48,12 @@ def test_no_infer_mode_disables_processing_and_shows_project_folder_action(
         assert window.process_match_action.isVisible() is False
         assert window.match_queue_action.isEnabled() is False
         assert window.match_queue_action.isVisible() is False
-        assert window.metrics_button.isVisible() is False
+        assert not hasattr(window, "metrics_button")
+        assert window.tools_button.isVisible() is True
+        tools_actions = window.tools_menu.actions()
+        assert window.shortcuts_action in tools_actions
+        assert window.status_history_action in tools_actions
+        assert window.metrics_menu.menuAction() not in tools_actions
         assert window.fps_limit_spin.isEnabled() is False
         toolbar_actions = window.main_toolbar.actions()
         assert window.mac_paths_action in toolbar_actions
@@ -82,13 +87,13 @@ def test_no_infer_mode_discovers_structured_project_folder_files(
     qtbot, templates_path: Path, tmp_path: Path
 ) -> None:
     project_root = tmp_path / "match"
-    events_dir = project_root / "input" / "events"
+    data_dir = project_root / "data"
     videos_dir = project_root / "input" / "videos"
     detection_dir = project_root / "output" / "annotation" / "first_half"
-    events_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
     videos_dir.mkdir(parents=True)
     detection_dir.mkdir(parents=True)
-    db_path = events_dir / "project.sqlite"
+    db_path = data_dir / "project.sqlite"
     service = EventService.open(db_path, project_name="Structured Match")
     service.save_project_state(
         {
@@ -137,13 +142,13 @@ def test_no_infer_project_folder_reports_missing_files_and_invalid_path(
     qtbot, templates_path: Path, tmp_path: Path
 ) -> None:
     project_root = tmp_path / "missing_match"
-    events_dir = project_root / "input" / "events"
+    data_dir = project_root / "data"
     videos_dir = project_root / "input" / "videos"
     annotation_dir = project_root / "output" / "annotation"
-    events_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
     videos_dir.mkdir(parents=True)
     annotation_dir.mkdir(parents=True)
-    EventService.open(events_dir / "project.sqlite", project_name="Missing Files")
+    EventService.open(data_dir / "project.sqlite", project_name="Missing Files")
 
     window = MainWindow(templates_path=templates_path, mac_mode=True)
     qtbot.addWidget(window)

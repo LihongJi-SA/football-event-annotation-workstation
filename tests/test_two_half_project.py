@@ -42,7 +42,7 @@ def make_structured_project(
         root / "output" / "annotation" / "second_half",
         {0: reference_frame({}, time="45:00")},
     )
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True)
     EventService.open(db_path, project_name="Match")
     return root, db_path, first_video, second_video, first_raw, second_raw

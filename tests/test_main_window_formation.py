@@ -146,7 +146,7 @@ def test_formation_panel_loads_generated_pngs_and_switches_projects(
     window = app_window
     first_root = tmp_path / "match" / "output"
     first_root.mkdir(parents=True)
-    config_path = write_config(tmp_path / "match" / "input" / "config.json", CONFIG)
+    config_path = write_config(tmp_path / "match" / "data" / "config.json", CONFIG)
     first_png = write_png(
         first_root / "output" / "report" / "figs" / "formation_team1.png", "#aa1122"
     )
@@ -188,7 +188,7 @@ def test_formation_panel_renders_config_when_pngs_are_missing(
 ) -> None:
     window = app_window
     project_root = tmp_path / "project"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     open_project(qtbot, window, project_root / "match.sqlite", "Rendered")
     wait_idle(qtbot, window)
     first, second = window.formation_panel.cards
@@ -206,7 +206,7 @@ def test_formation_cards_crop_white_border_and_fill_card_windows(
 ) -> None:
     window = app_window
     project_root = tmp_path / "fill_cards"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     generated_path = project_root / "output" / "report" / "figs" / "formation_team1.png"
     generated_path.parent.mkdir(parents=True, exist_ok=True)
     generated = QImage(FORMATION_IMAGE_WIDTH, FORMATION_IMAGE_HEIGHT, QImage.Format.Format_RGB32)
@@ -240,7 +240,7 @@ def test_formation_cards_crop_white_border_and_fill_card_windows(
 
 def test_formation_card_stretches_full_pitch_without_vertical_crop(qtbot, tmp_path: Path) -> None:
     project_root = tmp_path / "stretch_card"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     team = load_formation_display(project_root).teams[0]
     card = FormationCard("1")
     qtbot.addWidget(card)
@@ -330,7 +330,7 @@ def test_clicking_rendered_formation_circles_fills_from_and_to_players(
 ) -> None:
     window = app_window
     project_root = tmp_path / "clicks"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     open_project(qtbot, window, project_root / "match.sqlite", "Clicks")
     wait_idle(qtbot, window)
     qtbot.waitUntil(
@@ -382,7 +382,7 @@ def test_after_save_formation_click_fills_empty_to_player(
 ) -> None:
     window = app_window
     project_root = tmp_path / "after_save"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     open_project(qtbot, window, project_root / "match.sqlite", "After Save")
     wait_idle(qtbot, window)
     editor = window.event_editor
@@ -419,7 +419,7 @@ def test_clicking_generated_png_circle_uses_generated_layout(
         },
         "language": 1,
     }
-    write_config(project_root / "input" / "config.json", config)
+    write_config(project_root / "data" / "config.json", config)
     write_png(
         project_root / "output" / "report" / "figs" / "formation_team2.png",
         "#1122aa",
@@ -448,7 +448,7 @@ def test_editor_validates_player_numbers_against_project_config_lineup(
 ) -> None:
     window = app_window
     project_root = tmp_path / "lineup_validation"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     open_project(qtbot, window, project_root / "match.sqlite", "Lineup Validation")
     wait_idle(qtbot, window)
     editor = window.event_editor

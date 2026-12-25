@@ -1149,7 +1149,7 @@ def test_process_match_action_runs_in_background_and_reloads_detections(
     monkeypatch.setenv("FOOTBALL_PIPELINE_SCRIPT", str(config.script_path))
     monkeypatch.setenv("FOOTBALL_LIVE_CLIP_SECONDS", "2")
     monkeypatch.setenv("FOOTBALL_PIPELINE_SAMPLE_FPS", "30")
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True)
     EventService.open(db_path, project_name="Match")
     window = MainWindow(templates_path=templates_path)
@@ -1234,7 +1234,7 @@ def test_project_open_loads_processed_ranges_into_timeline(
             },
         },
     )
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True)
     EventService.open(db_path, project_name="Match")
     window = MainWindow(templates_path=templates_path)
@@ -1263,7 +1263,7 @@ def test_live_annotations_defer_detection_reload_while_playing(
     root = make_match(tmp_path)
     first_video = root / "input" / "videos" / "match_first_half.mp4"
     shutil.copy(synthetic_video, first_video)
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True)
     EventService.open(db_path, project_name="Match")
     window = MainWindow(templates_path=templates_path)
@@ -1308,7 +1308,7 @@ def test_live_annotations_update_coalesces_while_detection_load_in_flight(
     root = make_match(tmp_path)
     first_video = root / "input" / "videos" / "match_first_half.mp4"
     shutil.copy(synthetic_video, first_video)
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True)
     EventService.open(db_path, project_name="Match")
     window = MainWindow(templates_path=templates_path)
@@ -1399,7 +1399,7 @@ def test_process_match_action_cancels_and_resumes_checkpoint(
     monkeypatch.setenv("FOOTBALL_PIPELINE_SAMPLE_FPS", "30")
     monkeypatch.setenv("FOOTBALL_PIPELINE_WORKERS", "1")
     monkeypatch.setenv("FAKE_HOLD_SECONDS", "30")
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True)
     EventService.open(db_path, project_name="Match")
     window = MainWindow(templates_path=templates_path)

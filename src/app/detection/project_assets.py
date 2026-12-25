@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from app.detection.detection_loader import find_detection_metadata_path
+from app.project_config import PROJECT_DATA_DIRNAME
 
 PROJECT_DETECTION_FILENAME = "raw_coordinates.json"
 PROJECT_METADATA_FILENAME = "metadata.json"
@@ -14,6 +15,7 @@ PROJECT_VIDEO_SUFFIXES = (".mp4", ".mov", ".mkv", ".avi", ".m4v")
 STRUCTURED_INPUT_DIRNAME = "input"
 STRUCTURED_OUTPUT_DIRNAME = "output"
 STRUCTURED_DATABASE_FILENAME = "project.sqlite"
+STRUCTURED_DATABASE_DIRNAME = PROJECT_DATA_DIRNAME
 STRUCTURED_VIDEO_PARTS = ("input", "videos")
 STRUCTURED_EVENT_PARTS = ("input", "events")
 STRUCTURED_DETECTION_DIRS = (
@@ -62,6 +64,8 @@ def is_structured_project_root(project_root: str | Path) -> bool:
 def project_root_for(project_path: str | Path) -> Path:
     resolved = Path(project_path).resolve()
     parent = resolved.parent
+    if parent.name == STRUCTURED_DATABASE_DIRNAME and is_structured_project_root(parent.parent):
+        return parent.parent
     if (
         parent.name == "events"
         and parent.parent.name == "input"
@@ -130,6 +134,11 @@ def find_project_database(project_root: str | Path) -> Path | None:
         return _resolve_database_candidates(root, direct)
     if not is_structured_project_root(root):
         return None
+    data_dir = root / STRUCTURED_DATABASE_DIRNAME
+    if data_dir.is_dir():
+        found = _database_candidates(data_dir)
+        if found:
+            return _resolve_database_candidates(root, found)
     events_dir = root.joinpath(*STRUCTURED_EVENT_PARTS)
     if events_dir.is_dir():
         found = _database_candidates(events_dir)
@@ -149,7 +158,7 @@ def default_project_database_path(project_root: str | Path) -> Path:
     if existing is not None:
         return existing
     if is_structured_project_root(root):
-        return root.joinpath(*STRUCTURED_EVENT_PARTS) / STRUCTURED_DATABASE_FILENAME
+        return root / STRUCTURED_DATABASE_DIRNAME / STRUCTURED_DATABASE_FILENAME
     stem = root.name or "project"
     return root / f"{stem}.sqlite"
 

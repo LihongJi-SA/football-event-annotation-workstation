@@ -3,15 +3,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, is_dataclass, replace
 from pathlib import Path
 
+import av
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from app.detection.project_assets import discover_project_videos, is_structured_project_root
+from app.detection.project_assets import (
+    discover_project_videos,
+    find_project_database,
+    is_structured_project_root,
+)
 from app.processing.live_pipeline import (
     CLIP_DONE_STATUSES,
     LIVE_MANIFEST_VERSION,
@@ -50,11 +57,8 @@ class MatchFolder:
 
     @property
     def video_available(self) -> bool:
-        return self.suffix in ("0", "1")
-
-    @property
-    def completed_flag(self) -> bool:
-        return self.suffix == "1"
+        videos = discover_project_videos(self.path)
+        return 1 in videos and 2 in videos
 
 
 def parse_match_folder_name(name: str) -> tuple[int, str, str, str | None] | None:
@@ -142,7 +146,7 @@ def _canonical_annotations_complete(project_root: Path) -> bool:
 
 
 def match_progress_percent(match: MatchFolder) -> float:
-    if match.completed_flag:
+    if match_report_ready(match):
         return 100.0
     counts = manifest_progress_counts(match.path)
     if counts is not None:
@@ -162,51 +166,133 @@ def match_report_ready(match: MatchFolder) -> bool:
     return (match.path / "output" / "report" / "report.pdf").is_file()
 
 
-def completed_match_folder_name(name: str) -> str | None:
-    if parse_match_folder_name(name) is None:
+_VIDEO_FRAME_COUNT_CACHE: dict[tuple[str, int, int], int | None] = {}
+_VIDEO_FRAME_COUNT_LOCK = threading.Lock()
+
+
+def _video_cache_key(path: Path) -> tuple[str, int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
         return None
-    if name.endswith("=1"):
-        return name
-    if name.endswith("=0"):
-        return name[:-2] + "=1"
-    return name + "=1"
+    return (
+        os.path.normcase(str(path.resolve())),
+        int(stat.st_size),
+        int(stat.st_mtime_ns),
+    )
 
 
-def sync_completed_match_folder_names(
-    base_dir: str | Path,
-    *,
-    skip_paths: Iterable[str | Path] = (),
-) -> tuple[list[tuple[Path, Path]], list[str]]:
-    skip = {_path_key(path) for path in skip_paths}
-    renamed: list[tuple[Path, Path]] = []
-    errors: list[str] = []
-    for match in scan_match_folders(base_dir):
-        if match.completed_flag:
+def _probe_video_frame_count(path: Path) -> int | None:
+    try:
+        with av.open(str(path)) as container:
+            if not container.streams.video:
+                return None
+            stream = container.streams.video[0]
+            frames = int(stream.frames) if stream.frames and stream.frames > 0 else 0
+            if frames > 0:
+                return frames
+            fps = stream.average_rate or stream.guessed_rate or stream.base_rate
+            duration: float | None = None
+            if stream.duration and stream.time_base:
+                duration = float(stream.duration) * float(stream.time_base)
+            elif container.duration:
+                duration = float(container.duration) / float(av.time_base)
+            if duration and duration > 0 and fps and float(fps) > 0:
+                return max(1, int(round(duration * float(fps))))
+    except Exception:
+        return None
+    return None
+
+
+def video_frame_count(path: str | Path) -> int | None:
+    video_path = Path(path)
+    key = _video_cache_key(video_path)
+    if key is None:
+        return None
+    with _VIDEO_FRAME_COUNT_LOCK:
+        if key in _VIDEO_FRAME_COUNT_CACHE:
+            return _VIDEO_FRAME_COUNT_CACHE[key]
+    frames = _probe_video_frame_count(video_path)
+    with _VIDEO_FRAME_COUNT_LOCK:
+        _VIDEO_FRAME_COUNT_CACHE[key] = frames
+    return frames
+
+
+def latest_annotated_event_frames(project_root: str | Path) -> dict[int, int]:
+    database_path = find_project_database(project_root)
+    if database_path is None or not database_path.is_file():
+        return {}
+    connection: sqlite3.Connection | None = None
+    try:
+        uri = f"{database_path.resolve().as_uri()}?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=1.0)
+        connection.row_factory = sqlite3.Row
+        project_row = connection.execute(
+            "SELECT id FROM projects ORDER BY id ASC LIMIT 1"
+        ).fetchone()
+        if project_row is not None:
+            rows = connection.execute(
+                "SELECT half, MAX(frame_index) AS max_frame FROM events "
+                "WHERE project_id = ? AND frame_index IS NOT NULL GROUP BY half",
+                (int(project_row[0]),),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT half, MAX(frame_index) AS max_frame FROM events "
+                "WHERE frame_index IS NOT NULL GROUP BY half"
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        if connection is not None:
+            connection.close()
+    latest: dict[int, int] = {}
+    for row in rows:
+        half = row["half"]
+        max_frame = row["max_frame"]
+        if half in (1, 2) and max_frame is not None:
+            latest[int(half)] = int(max_frame)
+    return latest
+
+
+def annotation_progress_percent(project_root: str | Path) -> float:
+    root = Path(project_root)
+    if (root / "output" / "report" / "report.pdf").is_file():
+        return 100.0
+    latest = latest_annotated_event_frames(root)
+    if not latest:
+        return 0.0
+    videos = discover_project_videos(root)
+    counts: dict[int, int] = {}
+    for half, video_path in videos.items():
+        if half not in (1, 2):
             continue
-        if _path_key(match.path) in skip:
+        frames = video_frame_count(video_path)
+        if frames is not None and frames > 0:
+            counts[half] = frames
+    total_frames = sum(counts.values())
+    if total_frames <= 0:
+        return 0.0
+    latest_position: int | None = None
+    for half, max_frame in latest.items():
+        if half not in counts:
             continue
-        if match_progress_percent(match) < 100.0:
-            continue
-        target_name = completed_match_folder_name(match.folder_name)
-        if target_name is None:
-            continue
-        target = match.path.with_name(target_name)
-        if target.exists():
-            errors.append(f"Could not rename {match.folder_name}: {target.name} already exists.")
-            continue
-        try:
-            match.path.rename(target)
-        except OSError as exc:
-            errors.append(f"Could not rename {match.folder_name}: {exc}")
-            continue
-        renamed.append((match.path, target))
-    return renamed, errors
+        frame = max(0, min(int(max_frame), counts[half] - 1))
+        offset = counts.get(1, 0) if half == 2 else 0
+        position = offset + frame
+        if latest_position is None or position > latest_position:
+            latest_position = position
+    if latest_position is None:
+        return 0.0
+    return max(0.0, min(100.0, latest_position * 100.0 / total_frames))
 
 
 def is_match_folder_completed(match: MatchFolder) -> bool:
-    if match.completed_flag:
+    if match_report_ready(match):
         return True
-    return is_match_fully_processed(match.path)
+    if is_match_fully_processed(match.path):
+        return True
+    return _canonical_annotations_complete(match.path)
 
 
 def _path_key(path: str | Path) -> str:

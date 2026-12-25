@@ -18,10 +18,10 @@ from app.export.csv_export import export_legacy_csv, parse_legacy_csv_file
 from app.formation import (
     apply_substitution_swaps,
     display_with_substitutions,
+    formation_lineups_with_substitutions,
     load_formation_display,
     render_formation_image,
     substitution_swaps,
-    sync_formation_config_with_substitutions,
 )
 from app.main_window import MainWindow
 from tests.test_event_editor import frame_context, make_editor, set_combo, set_text
@@ -320,7 +320,7 @@ def test_display_with_substitutions_rerenders_active_swaps_only(
     qapp, tmp_path: Path, monkeypatch
 ) -> None:
     project_root = tmp_path / "project"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     png_path = write_png(
         project_root / "output" / "report" / "figs" / "formation_team1.png", "#123456"
     )
@@ -420,7 +420,7 @@ def test_main_window_formation_applies_substitution_number_swaps(qtbot, tmp_path
     templates_path = tmp_path / "event_templates.json"
     shutil.copy(CONFIG_DIR / "event_templates.json", templates_path)
     project_root = tmp_path / "match"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     write_png(project_root / "output" / "report" / "figs" / "formation_team1.png", "#123456")
     db_path = project_root / "match.sqlite"
     service = EventService.open(db_path, project_name="Match")
@@ -484,66 +484,36 @@ def test_main_window_formation_applies_substitution_number_swaps(qtbot, tmp_path
         QApplication.processEvents()
 
 
-def test_sync_formation_config_replaces_and_reverts_substitution_numbers(tmp_path: Path) -> None:
+def test_display_with_substitutions_uses_config_starters_without_writing_config(
+    qapp, tmp_path: Path
+) -> None:
     project_root = tmp_path / "project"
-    config_path = write_config(project_root / "input" / "config.json", CONFIG)
+    config_path = write_config(project_root / "data" / "config.json", CONFIG)
+    original_text = config_path.read_text(encoding="utf-8")
+    display = load_formation_display(project_root)
     first = sub_event(time_ms=1000, team=1, player_out=66, player_in=88, event_id=1)
-    result = sync_formation_config_with_substitutions(project_root, [], [first])
-    assert result.changed is True
-    assert result.error is None
-    assert result.config_path == str(config_path)
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert list(data["formation"]["1"].items()) == [
+    second = sub_event(time_ms=2000, team=1, player_out=88, player_in=91, event_id=2)
+
+    before = display_with_substitutions(display, [first, second], 1, 500)
+    assert before is display
+    after = display_with_substitutions(display, [first, second], 1, 1500)
+    first_after = after.teams[0]
+    assert first_after.source == "rendered"
+    assert first_after.effective_roles == (
         ("30", "GK"),
         ("28", "LCB"),
         ("99", "RCB"),
         ("88", "ST"),
-    ]
-    assert data["formation"]["2"] == CONFIG["formation"]["2"]
-    assert result.formations[0] == (
-        "1",
-        (("30", "GK"), ("28", "LCB"), ("99", "RCB"), ("88", "ST")),
     )
+    assert first_after.roles == display.teams[0].roles
+    assert first_after.message == "Substitutions: 66 → 88"
+    chained = display_with_substitutions(display, [first, second], 1, 2500)
+    assert chained.teams[0].effective_roles[-1] == ("91", "ST")
+    assert config_path.read_text(encoding="utf-8") == original_text
 
-    unchanged = sync_formation_config_with_substitutions(project_root, [first], [first])
-    assert unchanged.changed is False
-
-    second = sub_event(time_ms=2000, team=1, player_out=88, player_in=91, event_id=2)
-    chained = sync_formation_config_with_substitutions(project_root, [first], [first, second])
-    assert chained.changed is True
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert list(data["formation"]["1"].items())[-1] == ("91", "ST")
-
-    second_updated = sub_event(time_ms=2000, team=1, player_out=88, player_in=99, event_id=2)
-    updated = sync_formation_config_with_substitutions(
-        project_root, [first, second], [first, second_updated]
-    )
-    assert updated.changed is True
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert list(data["formation"]["1"].items())[-1] == ("99", "ST")
-
-    deleted = sync_formation_config_with_substitutions(
-        project_root, [first, second_updated], [second_updated]
-    )
-    assert deleted.changed is True
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert list(data["formation"]["1"].items())[-1] == ("66", "ST")
-
-
-def test_sync_formation_config_preserves_team_hint_entries(tmp_path: Path) -> None:
-    project_root = tmp_path / "project"
-    config = {
-        "formation": {
-            "1": {"_note": "keep", "66": "ST", "30": "GK"},
-            "2": {"1": "GK"},
-        }
-    }
-    config_path = write_config(project_root / "input" / "config.json", config)
-    event = sub_event(time_ms=1000, team=1, player_out=66, player_in=88, event_id=1)
-    result = sync_formation_config_with_substitutions(project_root, [], [event])
-    assert result.changed is True
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["formation"]["1"] == {"_note": "keep", "30": "GK", "88": "ST"}
+    lineups = formation_lineups_with_substitutions(display, [first, second])
+    assert lineups["1"] == {"30", "28", "99", "66", "88", "91"}
+    assert lineups["2"] == {"1", "79"}
 
 
 def test_substitution_editor_checks_only_outgoing_number_on_new_draft(qtbot) -> None:
@@ -568,13 +538,14 @@ def test_substitution_editor_checks_only_outgoing_number_on_new_draft(qtbot) -> 
     assert saved == []
 
 
-def test_main_window_substitution_syncs_config_lineups_and_reverts_on_delete_undo(
+def test_main_window_substitution_displays_without_modifying_config_and_reverts_on_delete_undo(
     qtbot, tmp_path: Path
 ) -> None:
     templates_path = tmp_path / "event_templates.json"
     shutil.copy(CONFIG_DIR / "event_templates.json", templates_path)
     project_root = tmp_path / "match"
-    config_path = write_config(project_root / "input" / "config.json", CONFIG)
+    config_path = write_config(project_root / "data" / "config.json", CONFIG)
+    original_config_text = config_path.read_text(encoding="utf-8")
     write_png(project_root / "output" / "report" / "figs" / "formation_team1.png", "#123456")
     db_path = project_root / "match.sqlite"
     window = MainWindow(templates_path=templates_path)
@@ -601,42 +572,37 @@ def test_main_window_substitution_syncs_config_lineups_and_reverts_on_delete_und
         set_text(editor, "to", "88")
         editor.save_button.click()
         wait_for_saved_event(qtbot, window, 1, expect_count=1)
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-        assert list(data["formation"]["1"].items()) == [
+        assert config_path.read_text(encoding="utf-8") == original_config_text
+        panel = window.formation_panel
+        assert panel.display is not None
+        first_before = panel.display.teams[0]
+        assert first_before.source == "png"
+        assert dict(first_before.roles)["66"] == "ST"
+        assert "88" not in dict(first_before.roles)
+        assert first_before.message == ""
+        window.set_anchor_ms(1000)
+        QApplication.processEvents()
+        first_after = panel.display.teams[0]
+        assert first_after.source == "rendered"
+        assert first_after.image_path is None
+        assert first_after.message == "Substitutions: 66 → 88"
+        assert first_after.effective_roles == (
             ("30", "GK"),
             ("28", "LCB"),
             ("99", "RCB"),
             ("88", "ST"),
-        ]
-        assert data["formation"]["2"] == CONFIG["formation"]["2"]
-        panel = window.formation_panel
-        assert panel.display is not None
-        first_before = panel.display.teams[0]
-        assert first_before.source == "rendered"
-        assert first_before.effective_roles == (
-            ("30", "GK"),
-            ("28", "LCB"),
-            ("99", "RCB"),
-            ("66", "ST"),
         )
-        window.set_anchor_ms(1000)
-        QApplication.processEvents()
-        first_after = panel.display.teams[0]
-        assert first_after.source == "png"
-        assert dict(first_after.roles)[("88")] == "ST"
+        assert dict(first_after.roles)["66"] == "ST"
+        assert "88" not in dict(first_after.roles)
 
         editor = window.event_editor
         window.new_event_action.trigger()
         fill_pass(editor, team=1, from_player="66", score=0)
         editor.save_button.click()
-        QApplication.processEvents()
-        assert window.event_service.event_count() == 1
-        assert "From player number: 66 is not in the Team 1 config lineup" in (
-            window.statusBar().currentMessage()
-        )
-        set_text(editor, "from", "88")
-        editor.save_button.click()
         wait_for_saved_event(qtbot, window, 2, expect_count=2)
+        window.new_event_action.trigger()
+        fill_pass(editor, team=1, from_player="88", score=0)
+        assert editor.validate_draft() == []
 
         window.new_event_action.trigger()
         editor = window.event_editor
@@ -649,8 +615,7 @@ def test_main_window_substitution_syncs_config_lineups_and_reverts_on_delete_und
         set_text(editor, "to", "91")
         editor.save_button.click()
         wait_for_saved_event(qtbot, window, 3, expect_count=3)
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-        assert list(data["formation"]["1"].items())[-1] == ("91", "ST")
+        assert config_path.read_text(encoding="utf-8") == original_config_text
 
         window._on_event_selected(1)
         QApplication.processEvents()
@@ -660,21 +625,22 @@ def test_main_window_substitution_syncs_config_lineups_and_reverts_on_delete_und
         editor.save_button.click()
         wait_for_saved_event(qtbot, window, 1, expect_count=3)
         assert window.event_service.get_event(1).match_time_ms == 5000
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-        assert list(data["formation"]["1"].items())[-1] == ("91", "ST")
+        assert config_path.read_text(encoding="utf-8") == original_config_text
 
         window._on_event_selected(3)
         QApplication.processEvents()
         window.confirm_delete = False
         window.delete_event_action.trigger()
         wait_idle(qtbot, window, lambda: window.event_service.event_count() == 2)
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-        assert list(data["formation"]["1"].items())[-1] == ("88", "ST")
+        assert config_path.read_text(encoding="utf-8") == original_config_text
+
+        window.new_event_action.trigger()
+        fill_pass(editor, team=1, from_player="88", score=0)
+        assert editor.validate_draft() == []
 
         window.undo_action.trigger()
         wait_idle(qtbot, window, lambda: window.event_service.event_count() == 3)
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-        assert list(data["formation"]["1"].items())[-1] == ("91", "ST")
+        assert config_path.read_text(encoding="utf-8") == original_config_text
     finally:
         window.close()
         QApplication.processEvents()

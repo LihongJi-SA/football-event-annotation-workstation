@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import math
 import os
+import threading
+import time
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -33,12 +35,12 @@ from app.processing.match_queue import (
     DEFAULT_MATCH_WORKERS,
     MatchFolder,
     MatchQueueManager,
+    annotation_progress_percent,
     format_match_progress,
     is_match_folder_completed,
     match_progress_percent,
     match_report_ready,
     scan_match_folders,
-    sync_completed_match_folder_names,
 )
 from app.ui.responsive import fit_dialog_size, scaled_px
 
@@ -54,17 +56,19 @@ MATCH_QUEUE_COLUMNS = (
     "Team 1",
     "Team 2",
     "Video",
-    "Progress",
-    "Report",
+    "Match Process Progress",
     "Workers",
     "Action",
+    "Annotation Progress",
+    "Report",
 )
 
 SORTABLE_COLUMNS = (0, 1, 2, 3)
-PROGRESS_COLUMN = 4
-REPORT_COLUMN = 5
-WORKERS_COLUMN = 6
-ACTION_COLUMN = 7
+MATCH_PROGRESS_COLUMN = 4
+WORKERS_COLUMN = 5
+ACTION_COLUMN = 6
+ANNOTATION_PROGRESS_COLUMN = 7
+REPORT_COLUMN = 8
 QUEUE_ACTIVE_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 PROGRESS_FILL_COLOR = QColor(10, 110, 180, 225)
 PROGRESS_WAVE_COLOR = QColor("#0A6EB4")
@@ -164,10 +168,11 @@ def format_eta_seconds(seconds: float | None) -> str:
 
 
 class ProgressCell(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, show_eta: bool = True) -> None:
         super().__init__(parent)
         self._percent = 0.0
         self._eta_seconds: float | None = None
+        self._show_eta = bool(show_eta)
         self._animated = False
         self._phase = 0.0
         self._timer = QTimer(self)
@@ -190,6 +195,10 @@ class ProgressCell(QWidget):
     @property
     def animated(self) -> bool:
         return self._animated
+
+    @property
+    def show_eta(self) -> bool:
+        return self._show_eta
 
     @property
     def wave_color(self) -> QColor:
@@ -366,11 +375,26 @@ class ProgressCell(QWidget):
             self._draw_wave(painter, fill_right, rect)
         painter.restore()
         metrics = painter.fontMetrics()
+        painter.setPen(self.palette().text().color())
+        if not self._show_eta:
+            percent_text = f"{self._percent:.2f}%"
+            percent_rect = QRectF(
+                rect.left() + 4.0,
+                rect.top(),
+                max(0.0, rect.width() - 8.0),
+                rect.height(),
+            )
+            painter.drawText(
+                percent_rect,
+                int(Qt.AlignmentFlag.AlignCenter),
+                percent_text,
+            )
+            painter.end()
+            return
         percent_text = f"{self._percent:6.2f}%"
         eta_text = f"ETA {format_eta_seconds(self._eta_seconds)}"
         percent_width = float(metrics.horizontalAdvance("100.00%") + 6)
         eta_width = float(metrics.horizontalAdvance("ETA 00:00:00") + 6)
-        painter.setPen(self.palette().text().color())
         percent_rect = QRectF(rect.left() + 4.0, rect.top(), percent_width, rect.height())
         painter.drawText(
             percent_rect,
@@ -387,8 +411,34 @@ class ProgressCell(QWidget):
         painter.end()
 
 
+class _AnnotationProgressThread(QThread):
+    resultsReady = Signal(object)
+
+    def __init__(self, folders: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self._folders = list(folders)
+        self._stop_event = threading.Event()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def run(self) -> None:
+        results: dict[str, float] = {}
+        for folder in self._folders:
+            if self._stop_event.is_set():
+                break
+            try:
+                percent = float(annotation_progress_percent(folder))
+            except Exception:
+                percent = 0.0
+            if not math.isfinite(percent):
+                percent = 0.0
+            results[folder] = max(0.0, min(100.0, percent))
+        if not self._stop_event.is_set():
+            self.resultsReady.emit(results)
+
+
 class MatchQueueDialog(QDialog):
-    foldersRenamed = Signal(object)
     libraryRootChanged = Signal(str)
 
     def __init__(
@@ -409,14 +459,19 @@ class MatchQueueDialog(QDialog):
         self._action_buttons: list[QPushButton] = []
         self._worker_spins: list[QSpinBox] = []
         self._progress_cells: list[ProgressCell] = []
+        self._annotation_progress_cells: list[ProgressCell] = []
+        self._annotation_progress: dict[str, float] = {}
+        self._annotation_thread: _AnnotationProgressThread | None = None
+        self._annotation_scan_pending = False
+        self._last_annotation_scan = 0.0
+        self._closing = False
         self._worker_values: dict[str, int] = {}
-        self._rename_errors: list[str] = []
         self._updating_queue_list = False
         self._queue_reorder_pending = False
         self._sort_column = 0
         self._sort_order = Qt.SortOrder.AscendingOrder
-        self.setWindowTitle("Match Processing Queue")
-        fit_dialog_size(self, 1040, 680, minimum_width=860, minimum_height=520)
+        self.setWindowTitle("Match Panel")
+        fit_dialog_size(self, 1180, 680, minimum_width=960, minimum_height=520)
 
         layout = QVBoxLayout(self)
         library_row = QHBoxLayout()
@@ -454,11 +509,12 @@ class MatchQueueDialog(QDialog):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(2, max(120, scaled_px(120, self)))
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(PROGRESS_COLUMN, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(REPORT_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(MATCH_PROGRESS_COLUMN, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(WORKERS_COLUMN, QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(WORKERS_COLUMN, max(84, scaled_px(84, self)))
         header.setSectionResizeMode(ACTION_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(ANNOTATION_PROGRESS_COLUMN, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(REPORT_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
         self._mark_font = _create_mark_font(self.table.font())
         layout.addWidget(self.table, 1)
 
@@ -575,38 +631,11 @@ class MatchQueueDialog(QDialog):
             return
         self.rescan()
 
-    def _protected_paths(self) -> list[Path]:
-        paths: list[Path] = []
-        active_root = self._manager.active_root
-        if active_root is not None:
-            paths.append(active_root)
-        paths.extend(match.path for match in self._manager.queued_matches)
-        return paths
-
-    def _apply_renamed_paths(self, renamed: list[tuple[Path, Path]]) -> None:
-        for old_path, new_path in renamed:
-            old_key = old_path.name
-            if old_key in self._worker_values:
-                self._worker_values[new_path.name] = self._worker_values.pop(old_key)
-
-    def _sync_completed_folder_names(self) -> bool:
-        renamed, errors = sync_completed_match_folder_names(
-            self._match_root,
-            skip_paths=self._protected_paths(),
-        )
-        errors_changed = errors != self._rename_errors
-        self._rename_errors = errors
-        if renamed:
-            self._apply_renamed_paths(renamed)
-            self.foldersRenamed.emit([(str(old), str(new)) for old, new in renamed])
-        if errors and errors_changed:
-            self.status_label.setText(" | ".join(errors))
-        return bool(renamed)
-
     def _rescan_current(self) -> None:
-        self._sync_completed_folder_names()
         self._matches = scan_match_folders(self._match_root)
         self._sort_matches()
+        self._annotation_scan_pending = True
+        self._last_annotation_scan = 0.0
         self._populate_table()
         count = len(self._matches)
         if self._match_root.is_dir():
@@ -615,8 +644,6 @@ class MatchQueueDialog(QDialog):
             self.summary_label.setText(f"Match folder library not found: {self._match_root}")
         self._update_queue_display()
         self.refresh_progress()
-        if self._rename_errors:
-            self.status_label.setText(" | ".join(self._rename_errors))
 
     def rescan(self) -> None:
         text = self.library_edit.text().strip()
@@ -679,6 +706,7 @@ class MatchQueueDialog(QDialog):
         self._action_buttons = []
         self._worker_spins = []
         self._progress_cells = []
+        self._annotation_progress_cells = []
         self.table.setRowCount(len(self._matches))
         for row, match in enumerate(self._matches):
             round_item = QTableWidgetItem(match.round_label)
@@ -689,16 +717,29 @@ class MatchQueueDialog(QDialog):
             progress_item = QTableWidgetItem()
             progress_item.setToolTip(format_match_progress(0.0))
             progress_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            annotation_item = QTableWidgetItem()
+            annotation_percent = (
+                100.0
+                if match_report_ready(match)
+                else self._annotation_progress.get(str(match.path), 0.0)
+            )
+            annotation_item.setToolTip(format_match_progress(annotation_percent))
+            annotation_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             report_item = QTableWidgetItem()
             _apply_mark_style(report_item, match_report_ready(match), self._mark_font)
             self.table.setItem(row, 0, round_item)
             self.table.setItem(row, 1, team1_item)
             self.table.setItem(row, 2, team2_item)
             self.table.setItem(row, 3, video_item)
-            self.table.setItem(row, PROGRESS_COLUMN, progress_item)
+            self.table.setItem(row, MATCH_PROGRESS_COLUMN, progress_item)
             progress_cell = ProgressCell(self.table)
-            self.table.setCellWidget(row, PROGRESS_COLUMN, progress_cell)
+            self.table.setCellWidget(row, MATCH_PROGRESS_COLUMN, progress_cell)
             self._progress_cells.append(progress_cell)
+            self.table.setItem(row, ANNOTATION_PROGRESS_COLUMN, annotation_item)
+            annotation_cell = ProgressCell(self.table, show_eta=False)
+            annotation_cell.set_progress(annotation_percent, animated=False)
+            self.table.setCellWidget(row, ANNOTATION_PROGRESS_COLUMN, annotation_cell)
+            self._annotation_progress_cells.append(annotation_cell)
             self.table.setItem(row, REPORT_COLUMN, report_item)
             workers = self._worker_values.get(
                 match.folder_name,
@@ -719,17 +760,95 @@ class MatchQueueDialog(QDialog):
             self.table.setCellWidget(row, ACTION_COLUMN, button)
             self._action_buttons.append(button)
 
+    def _apply_annotation_progress(self) -> None:
+        for row, match in enumerate(self._matches):
+            percent = (
+                100.0
+                if match_report_ready(match)
+                else self._annotation_progress.get(str(match.path), 0.0)
+            )
+            annotation_item = self.table.item(row, ANNOTATION_PROGRESS_COLUMN)
+            if annotation_item is not None:
+                annotation_item.setText("")
+                annotation_item.setToolTip(format_match_progress(percent))
+            if row < len(self._annotation_progress_cells):
+                self._annotation_progress_cells[row].set_progress(
+                    percent,
+                    animated=False,
+                )
+
+    def _on_annotation_progress_ready(self, results: object) -> None:
+        if self._closing or not isinstance(results, dict):
+            return
+        for folder, value in results.items():
+            try:
+                percent = float(value)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(percent):
+                continue
+            self._annotation_progress[str(folder)] = max(0.0, min(100.0, percent))
+        self._apply_annotation_progress()
+
+    def _on_annotation_thread_finished(self) -> None:
+        worker = self.sender()
+        if not isinstance(worker, _AnnotationProgressThread):
+            return
+        if self._annotation_thread is worker:
+            self._annotation_thread = None
+        worker.deleteLater()
+        if self._closing:
+            return
+        if self._annotation_scan_pending:
+            self._annotation_scan_pending = False
+            self._last_annotation_scan = 0.0
+            self._request_annotation_scan(force=True)
+
+    def _request_annotation_scan(self, *, force: bool = False) -> None:
+        if self._closing or not self._matches:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_annotation_scan < 1.0:
+            return
+        thread = self._annotation_thread
+        if thread is not None and thread.isRunning():
+            self._annotation_scan_pending = True
+            return
+        self._annotation_scan_pending = False
+        self._last_annotation_scan = now
+        folders = [str(match.path) for match in self._matches]
+        worker = _AnnotationProgressThread(folders, self)
+        worker.resultsReady.connect(self._on_annotation_progress_ready)
+        worker.finished.connect(self._on_annotation_thread_finished)
+        self._annotation_thread = worker
+        worker.start()
+
     def refresh_progress(self) -> None:
-        needs_sync = False
         for row, match in enumerate(self._matches):
             percent = match_progress_percent(match)
-            progress_item = self.table.item(row, PROGRESS_COLUMN)
+            progress_item = self.table.item(row, MATCH_PROGRESS_COLUMN)
             if progress_item is not None:
                 progress_item.setText("")
                 progress_item.setToolTip(format_match_progress(percent))
+            report_ready = match_report_ready(match)
             report_item = self.table.item(row, REPORT_COLUMN)
             if report_item is not None:
-                _apply_mark_style(report_item, match_report_ready(match), self._mark_font)
+                _apply_mark_style(report_item, report_ready, self._mark_font)
+            video_item = self.table.item(row, 3)
+            if video_item is not None:
+                _apply_mark_style(video_item, match.video_available, self._mark_font)
+            annotation_percent = (
+                100.0 if report_ready else self._annotation_progress.get(str(match.path), 0.0)
+            )
+            annotation_item = self.table.item(row, ANNOTATION_PROGRESS_COLUMN)
+            if annotation_item is not None:
+                annotation_item.setText("")
+                annotation_item.setToolTip(format_match_progress(annotation_percent))
+            if row < len(self._annotation_progress_cells):
+                self._annotation_progress_cells[row].set_progress(
+                    annotation_percent,
+                    animated=False,
+                )
             active = self._manager.is_active(match)
             eta = self._manager.active_eta_seconds if active else None
             if row < len(self._progress_cells):
@@ -739,15 +858,7 @@ class MatchQueueDialog(QDialog):
                     animated=active,
                 )
             self._update_action_button(row, match)
-            if (
-                percent >= 100.0
-                and not match.completed_flag
-                and not active
-                and not self._manager.is_queued(match)
-            ):
-                needs_sync = True
-        if needs_sync and self._sync_completed_folder_names():
-            self.rescan()
+        self._request_annotation_scan()
 
     def _on_header_clicked(self, column: int) -> None:
         header = self.table.horizontalHeader()
@@ -796,22 +907,25 @@ class MatchQueueDialog(QDialog):
         if not match.video_available:
             button.setText("No Video")
             button.setEnabled(False)
-            button.setToolTip("No match recording is marked for this folder")
+            button.setToolTip("No first-half and second-half match videos found for this folder")
             _set_action_button_style(button, ACTION_NO_VIDEO_STYLESHEET)
             if spin is not None:
                 spin.setEnabled(False)
             return
+        if match_report_ready(match):
+            button.setText("Completed")
+            button.setToolTip("This match has output/report/report.pdf ready")
+            _set_action_button_style(button, ACTION_COMPLETED_STYLESHEET)
+            button.setEnabled(False)
+            if spin is not None:
+                spin.setEnabled(False)
+            return
         if is_match_folder_completed(match):
-            if match_report_ready(match):
-                button.setText("Completed")
-                button.setToolTip("This match is fully processed and the report is ready")
-                _set_action_button_style(button, ACTION_COMPLETED_STYLESHEET)
-            else:
-                button.setText("No Report")
-                button.setToolTip(
-                    "This match is fully processed but output/report/report.pdf is missing"
-                )
-                _set_action_button_style(button, ACTION_NO_REPORT_STYLESHEET)
+            button.setText("No Report")
+            button.setToolTip(
+                "This match is fully processed but output/report/report.pdf is missing"
+            )
+            _set_action_button_style(button, ACTION_NO_REPORT_STYLESHEET)
             button.setEnabled(False)
             if spin is not None:
                 spin.setEnabled(False)
@@ -991,6 +1105,7 @@ class MatchQueueDialog(QDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._closing = False
         self._refresh_timer.start()
         self.refresh_progress()
 
@@ -1001,7 +1116,14 @@ class MatchQueueDialog(QDialog):
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
+        self._closing = True
         self._refresh_timer.stop()
         for cell in self._progress_cells:
             cell.set_animated(False)
+        worker = self._annotation_thread
+        if worker is not None:
+            worker.stop()
+            worker.wait()
+            if self._annotation_thread is worker:
+                self._annotation_thread = None
         super().closeEvent(event)

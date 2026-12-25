@@ -12,7 +12,12 @@ from PySide6.QtWidgets import QApplication
 from app.annotation.event_service import EventService
 from app.core.paths import CONFIG_DIR
 from app.main_window import MainWindow
-from app.project_config import editable_config_path, load_editable_config, save_project_config
+from app.project_config import (
+    editable_config_path,
+    find_project_config,
+    load_editable_config,
+    save_project_config,
+)
 from tests.test_main_window_events import open_project, wait_idle
 
 
@@ -35,7 +40,7 @@ def app_window(qtbot, templates_path: Path):
 
 
 def write_sample_config(root: Path) -> Path:
-    config_path = root / "input" / "config.json"
+    config_path = root / "data" / "config.json"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     data = {
         "root": "E:/cc_data/C组/sample",
@@ -62,8 +67,9 @@ def write_sample_config(root: Path) -> Path:
 def make_structured_root(tmp_path: Path) -> tuple[Path, Path]:
     root = tmp_path / "match"
     (root / "input" / "events").mkdir(parents=True)
+    (root / "data").mkdir(parents=True)
     (root / "output").mkdir(parents=True)
-    db_path = root / "input" / "events" / "project.sqlite"
+    db_path = root / "data" / "project.sqlite"
     EventService.open(db_path, project_name="Match")
     return root, db_path
 
@@ -92,7 +98,16 @@ def test_editable_config_path_defaults_for_flat_and_structured(tmp_path: Path) -
     flat.mkdir()
     assert editable_config_path(flat) == flat / "config.json"
     structured, _ = make_structured_root(tmp_path)
-    assert editable_config_path(structured) == structured / "input" / "config.json"
+    assert editable_config_path(structured) == structured / "data" / "config.json"
+    canonical_config = structured / "data" / "config.json"
+    canonical_config.write_text('{"team_names": {"1": "Canonical"}}', encoding="utf-8")
+    legacy_config = structured / "input" / "config.json"
+    legacy_config.write_text('{"team_names": {"1": "Legacy"}}', encoding="utf-8")
+    assert editable_config_path(structured) == canonical_config
+    assert find_project_config(structured)[0] == canonical_config
+    canonical_config.unlink()
+    assert editable_config_path(structured) == legacy_config
+    assert find_project_config(structured)[0] == legacy_config
 
 
 def test_config_dialog_edits_and_saves_config_json(

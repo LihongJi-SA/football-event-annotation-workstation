@@ -11,6 +11,7 @@ import pytest
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QPushButton, QSpinBox
 
+from app.annotation.event_model import EventRecord
 from app.annotation.event_service import EventService
 from app.core.paths import CONFIG_DIR
 from app.main_window import MainWindow
@@ -18,20 +19,21 @@ from app.processing.live_pipeline import LiveProcessingResult
 from app.processing.match_queue import (
     MATCH_QUEUE_STATE_FILENAME,
     MatchQueueManager,
-    completed_match_folder_name,
+    annotation_progress_percent,
     format_match_progress,
     is_match_folder_completed,
+    latest_annotated_event_frames,
     manifest_progress_counts,
     match_progress_percent,
     match_report_ready,
     parse_match_folder_name,
     scan_match_folders,
-    sync_completed_match_folder_names,
 )
 from app.ui.match_queue_dialog import (
     ACTION_COLUMN,
+    ANNOTATION_PROGRESS_COLUMN,
+    MATCH_PROGRESS_COLUMN,
     MATCH_QUEUE_COLUMNS,
-    PROGRESS_COLUMN,
     QUEUE_ACTIVE_ROLE,
     REPORT_COLUMN,
     WORKERS_COLUMN,
@@ -139,21 +141,33 @@ def test_parse_and_scan_match_folders_filters_and_sorts(tmp_path: Path) -> None:
         (10, "宜宾", "德阳", None),
     ]
     assert matches[0].folder_name == "第1轮-德阳-凉山=1"
-    assert matches[0].video_available is True
-    assert matches[0].completed_flag is True
-    assert matches[1].video_available is True
-    assert matches[1].completed_flag is False
+    assert matches[0].video_available is False
+    assert matches[1].video_available is False
     assert matches[2].video_available is False
     assert parse_match_folder_name("广元") is None
     assert parse_match_folder_name("第1轮-德阳-凉山=0") == (1, "德阳", "凉山", "0")
     assert parse_match_folder_name("第1轮-德阳-凉山=1") == (1, "德阳", "凉山", "1")
     assert parse_match_folder_name("第1轮-德阳-凉山") == (1, "德阳", "凉山", None)
+    both_halves = create_structured_match(library, "第11轮-甲-乙")
+    one_half = library / "第12轮-丙-丁"
+    (one_half / "input" / "videos").mkdir(parents=True)
+    (one_half / "output").mkdir(parents=True)
+    (one_half / "input" / "videos" / "丙-丁-上半场.mp4").write_bytes(b"video")
+    matches = scan_match_folders(library)
+    by_name = {match.folder_name: match for match in matches}
+    assert by_name[both_halves.name].video_available is True
+    assert by_name[both_halves.name].suffix is None
+    assert by_name[one_half.name].video_available is False
 
 
-def test_match_progress_uses_suffix_manifest_and_canonical_fallbacks(tmp_path: Path) -> None:
+def test_match_progress_uses_report_manifest_and_canonical_fallbacks(tmp_path: Path) -> None:
     library = tmp_path / "library"
-    completed_flag = create_structured_match(library, "第1轮-甲-乙=1")
-    manifest_match = create_structured_match(library, "第2轮-甲-乙=0")
+    report_match = create_structured_match(library, "第1轮-甲-乙")
+    report_dir = report_match / "output" / "report"
+    report_dir.mkdir(parents=True)
+    (report_dir / "report.pdf").write_bytes(b"%PDF")
+    legacy_suffix = create_structured_match(library, "第2轮-甲-乙=1")
+    manifest_match = create_structured_match(library, "第3轮-甲-乙")
     write_manifest(
         manifest_match,
         {
@@ -161,31 +175,29 @@ def test_match_progress_uses_suffix_manifest_and_canonical_fallbacks(tmp_path: P
             "second_half": ["completed", "pending"],
         },
     )
-    canonical = create_structured_match(library, "第3轮-甲-乙=0")
+    canonical = create_structured_match(library, "第4轮-甲-乙")
     for half_name in ("first_half", "second_half"):
         annotation = canonical / "output" / "annotation" / half_name
         annotation.mkdir(parents=True)
         (annotation / "raw_coordinates.json").write_text("{}", encoding="utf-8")
         (annotation / "metadata.json").write_text("{}", encoding="utf-8")
-    no_video = library / "第4轮-甲-乙"
+    no_video = library / "第5轮-甲-乙"
     no_video.mkdir()
     matches = scan_match_folders(library)
     by_name = {match.folder_name: match for match in matches}
-    assert match_progress_percent(by_name[completed_flag.name]) == 100.0
+    assert match_progress_percent(by_name[report_match.name]) == 100.0
     assert format_match_progress(100.0) == "100.00%"
+    assert match_report_ready(by_name[report_match.name]) is True
+    assert is_match_folder_completed(by_name[report_match.name]) is True
+    assert match_progress_percent(by_name[legacy_suffix.name]) == 0.0
+    assert is_match_folder_completed(by_name[legacy_suffix.name]) is False
     assert manifest_progress_counts(manifest_match) == (3, 5)
     assert format_match_progress(match_progress_percent(by_name[manifest_match.name])) == "60.00%"
-    assert format_match_progress(match_progress_percent(by_name[canonical.name])) == "100.00%"
-    assert format_match_progress(match_progress_percent(by_name[no_video.name])) == "0.00%"
-    assert is_match_folder_completed(by_name[completed_flag.name]) is True
     assert is_match_folder_completed(by_name[manifest_match.name]) is False
+    assert format_match_progress(match_progress_percent(by_name[canonical.name])) == "100.00%"
     assert is_match_folder_completed(by_name[canonical.name]) is True
+    assert format_match_progress(match_progress_percent(by_name[no_video.name])) == "0.00%"
     assert format_match_progress(100.0 / 3.0) == "33.33%"
-    assert match_report_ready(by_name[completed_flag.name]) is False
-    report = completed_flag / "output" / "report"
-    report.mkdir(parents=True)
-    (report / "report.pdf").write_bytes(b"%PDF")
-    assert match_report_ready(by_name[completed_flag.name]) is True
 
 
 def test_queue_manager_runs_one_match_at_a_time_and_cancel_shifts_queue(
@@ -255,18 +267,15 @@ def test_match_queue_dialog_and_main_window_queue_work_across_project_switch(
 ) -> None:
     library = tmp_path / "library"
     folder_a = create_structured_match(
-        library, "第1轮-德阳-凉山=0", video_bytes=synthetic_video.read_bytes()
+        library, "第1轮-德阳-凉山", video_bytes=synthetic_video.read_bytes()
     )
     folder_b = create_structured_match(
-        library, "第2轮-遂宁-雅安=0", video_bytes=synthetic_video.read_bytes()
+        library, "第2轮-遂宁-雅安", video_bytes=synthetic_video.read_bytes()
     )
-    report_dir = folder_b / "output" / "report"
-    report_dir.mkdir(parents=True)
-    (report_dir / "report.pdf").write_bytes(b"%PDF")
     no_video = library / "第3轮-雅安-阿坝"
     no_video.mkdir()
-    db_a = folder_a / "input" / "events" / "project.sqlite"
-    db_b = folder_b / "input" / "events" / "project.sqlite"
+    db_a = folder_a / "data" / "project.sqlite"
+    db_b = folder_b / "data" / "project.sqlite"
     db_a.parent.mkdir(parents=True)
     db_b.parent.mkdir(parents=True)
     EventService.open(db_a, project_name="A")
@@ -320,18 +329,21 @@ def test_match_queue_dialog_and_main_window_queue_work_across_project_switch(
         dialog = window.match_queue_dialog
         assert isinstance(dialog, MatchQueueDialog)
         assert dialog.isVisible() is True
-        assert [dialog.table.horizontalHeaderItem(index).text() for index in range(8)] == list(
-            MATCH_QUEUE_COLUMNS
-        )
+        assert [
+            dialog.table.horizontalHeaderItem(index).text()
+            for index in range(dialog.table.columnCount())
+        ] == list(MATCH_QUEUE_COLUMNS)
         assert dialog.table.rowCount() == 3
         assert dialog.table.item(0, 0).text() == "第1轮"
         assert dialog.table.item(0, 1).text() == "德阳"
         assert dialog.table.item(0, 2).text() == "凉山"
         assert dialog.table.item(0, 3).text() == "√"
-        assert dialog.table.item(0, PROGRESS_COLUMN).text() == ""
-        assert dialog.table.item(0, PROGRESS_COLUMN).toolTip() == "0.00%"
+        assert dialog.table.item(0, MATCH_PROGRESS_COLUMN).text() == ""
+        assert dialog.table.item(0, MATCH_PROGRESS_COLUMN).toolTip() == "0.00%"
+        assert dialog.table.item(0, ANNOTATION_PROGRESS_COLUMN).text() == ""
+        assert dialog.table.item(0, ANNOTATION_PROGRESS_COLUMN).toolTip() == "0.00%"
         assert dialog.table.item(0, REPORT_COLUMN).text() == "×"
-        assert dialog.table.item(1, REPORT_COLUMN).text() == "√"
+        assert dialog.table.item(1, REPORT_COLUMN).text() == "×"
         assert dialog.table.item(2, 3).text() == "×"
         assert dialog.table.item(2, REPORT_COLUMN).text() == "×"
         video_font = dialog.table.item(0, 3).font()
@@ -347,7 +359,10 @@ def test_match_queue_dialog_and_main_window_queue_work_across_project_switch(
         assert dialog.table.item(0, 3).font().pointSizeF() == mark_size
         assert dialog.table.item(0, REPORT_COLUMN).font().pointSizeF() == mark_size
         assert dialog.table.item(1, REPORT_COLUMN).font().pointSizeF() == mark_size
-        assert isinstance(dialog.table.cellWidget(0, PROGRESS_COLUMN), ProgressCell)
+        assert isinstance(dialog.table.cellWidget(0, MATCH_PROGRESS_COLUMN), ProgressCell)
+        annotation_cell = dialog.table.cellWidget(0, ANNOTATION_PROGRESS_COLUMN)
+        assert isinstance(annotation_cell, ProgressCell)
+        assert annotation_cell.show_eta is False
         spin_b = dialog.table.cellWidget(1, WORKERS_COLUMN)
         spin_a = dialog.table.cellWidget(0, WORKERS_COLUMN)
         assert isinstance(spin_b, QSpinBox)
@@ -420,15 +435,16 @@ def test_match_queue_dialog_and_main_window_queue_work_across_project_switch(
         dialog.close()
         QApplication.processEvents()
         assert window.match_queue_dialog is None
-        create_structured_match(library, "第4轮-戊-己=1")
+        new_folder = create_structured_match(library, "第4轮-戊-己")
+        write_canonical_annotations(new_folder)
         window.match_queue_action.trigger()
         QApplication.processEvents()
         reopened = window.match_queue_dialog
         assert reopened is not None
         assert reopened.table.rowCount() == 4
         assert reopened.table.item(3, 3).text() == "√"
-        assert reopened.table.item(3, PROGRESS_COLUMN).text() == ""
-        assert reopened.table.item(3, PROGRESS_COLUMN).toolTip() == "100.00%"
+        assert reopened.table.item(3, MATCH_PROGRESS_COLUMN).text() == ""
+        assert reopened.table.item(3, MATCH_PROGRESS_COLUMN).toolTip() == "100.00%"
         assert reopened.table.item(3, REPORT_COLUMN).text() == "×"
         assert reopened.table.cellWidget(3, WORKERS_COLUMN).value() == 3
         assert reopened.table.cellWidget(3, WORKERS_COLUMN).isEnabled() is False
@@ -436,7 +452,7 @@ def test_match_queue_dialog_and_main_window_queue_work_across_project_switch(
         assert action_button.text() == "No Report"
         assert action_button.isEnabled() is False
         assert "#fef9c3" in action_button.styleSheet()
-        report_dir = library / "第4轮-戊-己=1" / "output" / "report"
+        report_dir = new_folder / "output" / "report"
         report_dir.mkdir(parents=True)
         (report_dir / "report.pdf").write_bytes(b"%PDF")
         reopened.refresh_progress()
@@ -474,6 +490,14 @@ def test_progress_cell_fill_wave_animation_and_fixed_eta(qtbot) -> None:
     cell.set_progress(0.0, None, animated=True)
     assert cell.animated is False
     assert format_eta_seconds(cell.eta_seconds) == "--:--"
+    annotation_cell = ProgressCell(show_eta=False)
+    qtbot.addWidget(annotation_cell)
+    annotation_cell.resize(200, 24)
+    annotation_cell.set_progress(64.4444)
+    assert annotation_cell.percent == pytest.approx(64.4444)
+    assert annotation_cell.show_eta is False
+    assert annotation_cell.eta_seconds is None
+    assert annotation_cell.grab().width() == 200
 
 
 def test_match_queue_dialog_sorts_headers_and_cancels_from_context_menu(
@@ -482,7 +506,7 @@ def test_match_queue_dialog_sorts_headers_and_cancels_from_context_menu(
     library = tmp_path / "library"
     create_structured_match(library, "第10轮-甲-丙=0")
     create_structured_match(library, "第2轮-丙-甲")
-    create_structured_match(library, "第1轮-乙-乙=1")
+    (library / "第1轮-乙-乙=1").mkdir(parents=True)
     matches = scan_match_folders(library)
     by_name = {match.folder_name: match for match in matches}
     controller = FakeProcessingController()
@@ -504,7 +528,7 @@ def test_match_queue_dialog_sorts_headers_and_cancels_from_context_menu(
         assert dialog.table.columnWidth(1) < 220
         assert dialog.table.columnWidth(2) < 220
         assert dialog.table.columnWidth(WORKERS_COLUMN) < 120
-        assert dialog.table.columnWidth(PROGRESS_COLUMN) > dialog.table.columnWidth(1)
+        assert dialog.table.columnWidth(MATCH_PROGRESS_COLUMN) > dialog.table.columnWidth(1)
         header = dialog.table.horizontalHeader()
         header.sectionClicked.emit(0)
         assert [dialog.table.item(row, 0).text() for row in range(dialog.table.rowCount())] == [
@@ -553,8 +577,8 @@ def test_match_queue_dialog_sorts_headers_and_cancels_from_context_menu(
         ]
         header.sectionClicked.emit(3)
         assert [dialog.table.item(row, 0).text() for row in range(dialog.table.rowCount())] == [
-            "第2轮",
             "第1轮",
+            "第2轮",
             "第10轮",
         ]
         assert [dialog.table.item(row, 3).text() for row in range(dialog.table.rowCount())] == [
@@ -564,9 +588,9 @@ def test_match_queue_dialog_sorts_headers_and_cancels_from_context_menu(
         ]
         header.sectionClicked.emit(3)
         assert [dialog.table.item(row, 0).text() for row in range(dialog.table.rowCount())] == [
-            "第1轮",
-            "第10轮",
             "第2轮",
+            "第10轮",
+            "第1轮",
         ]
         assert [dialog.table.item(row, 3).text() for row in range(dialog.table.rowCount())] == [
             "√",
@@ -669,48 +693,55 @@ def write_canonical_annotations(folder: Path) -> None:
         (annotation / "metadata.json").write_text("{}", encoding="utf-8")
 
 
-def test_completed_match_folder_names_and_sync(tmp_path: Path) -> None:
-    library = tmp_path / "library"
-    canonical = create_structured_match(library, "第01轮-甲-乙=0")
-    manifest = create_structured_match(library, "第2轮-丙-丁")
-    partial = create_structured_match(library, "第3轮-戊-己=0")
-    conflict = create_structured_match(library, "第4轮-庚-辛=0")
-    conflict_target = library / "第4轮-庚-辛=1"
-    conflict_target.mkdir()
-    write_canonical_annotations(canonical)
-    write_canonical_annotations(conflict)
-    write_manifest(manifest, {"first_half": ["completed"], "second_half": ["ready"]})
-    write_manifest(
-        partial,
-        {"first_half": ["completed", "pending"], "second_half": ["pending"]},
-    )
-    assert completed_match_folder_name("第1轮-甲-乙") == "第1轮-甲-乙=1"
-    assert completed_match_folder_name("第1轮-甲-乙=0") == "第1轮-甲-乙=1"
-    assert completed_match_folder_name("第1轮-甲-乙=1") == "第1轮-甲-乙=1"
-    assert completed_match_folder_name("广元") is None
-    renamed, errors = sync_completed_match_folder_names(library)
-    assert [(old.name, new.name) for old, new in renamed] == [
-        ("第01轮-甲-乙=0", "第01轮-甲-乙=1"),
-        ("第2轮-丙-丁", "第2轮-丙-丁=1"),
-    ]
-    assert not canonical.exists()
-    assert (library / "第01轮-甲-乙=1").is_dir()
-    assert not manifest.exists()
-    assert (library / "第2轮-丙-丁=1").is_dir()
-    assert partial.is_dir()
-    assert not (library / "第3轮-戊-己=1").exists()
-    assert conflict.is_dir()
-    assert len(errors) == 1
-    assert "already exists" in errors[0]
+def write_annotated_match(
+    folder: Path,
+    synthetic_video: Path,
+    events: list[tuple[int, int]],
+) -> None:
+    videos = folder / "input" / "videos"
+    shutil.copy(synthetic_video, videos / "match_first_half.mp4")
+    shutil.copy(synthetic_video, videos / "match_second_half.mp4")
+    db_path = folder / "data" / "project.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    service = EventService.open(db_path, project_name="Match")
+    for half, frame_index in events:
+        service.create_event(
+            EventRecord(
+                half=half,
+                match_time_ms=20_000 + frame_index * 1000,
+                frame_index=frame_index,
+                event_type="pass",
+                team=1,
+                from_player=7,
+                from_x=20.0,
+                from_y=30.0,
+            )
+        )
 
 
-def test_match_queue_dialog_renames_completed_folders_on_scan_and_refresh(
-    qtbot, tmp_path: Path
+def test_annotation_progress_uses_latest_event_frame_over_total_match_frames(
+    qtbot, tmp_path: Path, synthetic_video: Path
 ) -> None:
     library = tmp_path / "library"
-    initial = create_structured_match(library, "第1轮-甲-乙=0")
-    write_canonical_annotations(initial)
-    later = create_structured_match(library, "第2轮-丙-丁=0")
+    annotated = create_structured_match(library, "第1轮-甲-乙=1")
+    write_annotated_match(annotated, synthetic_video, [(1, 9), (2, 13)])
+    unannotated = create_structured_match(library, "第2轮-丙-丁=0")
+    assert latest_annotated_event_frames(annotated) == {1: 9, 2: 13}
+    assert latest_annotated_event_frames(unannotated) == {}
+    assert annotation_progress_percent(annotated) == pytest.approx(58.0 * 100.0 / 90.0)
+    assert annotation_progress_percent(unannotated) == 0.0
+    assert MATCH_QUEUE_COLUMNS == (
+        "Round",
+        "Team 1",
+        "Team 2",
+        "Video",
+        "Match Process Progress",
+        "Workers",
+        "Action",
+        "Annotation Progress",
+        "Report",
+    )
+    assert REPORT_COLUMN == len(MATCH_QUEUE_COLUMNS) - 1
     controller = FakeProcessingController()
     manager = MatchQueueManager(
         controller,
@@ -720,35 +751,83 @@ def test_match_queue_dialog_renames_completed_folders_on_scan_and_refresh(
     qtbot.addWidget(dialog)
     dialog.show()
     try:
-        assert not initial.exists()
-        assert (library / "第1轮-甲-乙=1").is_dir()
-        assert dialog.table.rowCount() == 2
-        assert dialog.table.item(0, 3).text() == "√"
-        assert dialog.table.item(0, PROGRESS_COLUMN).toolTip() == "100.00%"
-        assert dialog.table.cellWidget(0, ACTION_COLUMN).text() == "No Report"
-        spin = dialog.table.cellWidget(1, WORKERS_COLUMN)
-        assert isinstance(spin, QSpinBox)
-        spin.setValue(6)
-        write_canonical_annotations(later)
+        assert dialog.windowTitle() == "Match Panel"
+        assert [
+            dialog.table.horizontalHeaderItem(index).text()
+            for index in range(dialog.table.columnCount())
+        ] == list(MATCH_QUEUE_COLUMNS)
+        qtbot.waitUntil(
+            lambda: dialog.table.cellWidget(0, ANNOTATION_PROGRESS_COLUMN).percent > 0.0,
+            timeout=5000,
+        )
+        annotation_cell = dialog.table.cellWidget(0, ANNOTATION_PROGRESS_COLUMN)
+        assert isinstance(annotation_cell, ProgressCell)
+        assert annotation_cell.show_eta is False
+        assert annotation_cell.percent == pytest.approx(58.0 * 100.0 / 90.0)
+        assert dialog.table.item(0, ANNOTATION_PROGRESS_COLUMN).text() == ""
+        assert dialog.table.item(0, ANNOTATION_PROGRESS_COLUMN).toolTip() == "64.44%"
+        empty_cell = dialog.table.cellWidget(1, ANNOTATION_PROGRESS_COLUMN)
+        assert isinstance(empty_cell, ProgressCell)
+        assert empty_cell.percent == 0.0
+        assert dialog.table.item(1, ANNOTATION_PROGRESS_COLUMN).toolTip() == "0.00%"
         dialog.refresh_progress()
-        assert not later.exists()
-        assert (library / "第2轮-丙-丁=1").is_dir()
-        assert dialog.table.item(1, 3).text() == "√"
-        assert dialog.table.item(1, PROGRESS_COLUMN).toolTip() == "100.00%"
-        assert dialog.table.cellWidget(1, WORKERS_COLUMN).value() == 6
-        assert dialog.table.cellWidget(1, ACTION_COLUMN).text() == "No Report"
+        assert annotation_cell.percent == pytest.approx(58.0 * 100.0 / 90.0)
+        report_dir = annotated / "output" / "report"
+        report_dir.mkdir(parents=True)
+        (report_dir / "report.pdf").write_bytes(b"%PDF")
+        assert annotation_progress_percent(annotated) == 100.0
+        dialog.refresh_progress()
+        assert annotation_cell.percent == 100.0
+        assert dialog.table.item(0, ANNOTATION_PROGRESS_COLUMN).toolTip() == "100.00%"
+        assert annotation_progress_percent(unannotated) == 0.0
+        unannotated_report = unannotated / "output" / "report"
+        unannotated_report.mkdir(parents=True)
+        (unannotated_report / "report.pdf").write_bytes(b"%PDF")
+        assert annotation_progress_percent(unannotated) == 100.0
+        dialog.refresh_progress()
+        assert empty_cell.percent == 100.0
+        assert dialog.table.item(1, ANNOTATION_PROGRESS_COLUMN).toolTip() == "100.00%"
     finally:
         dialog.close()
         manager.shutdown()
         QApplication.processEvents()
 
 
-def test_match_queue_dialog_skips_active_and_queued_folders_when_renaming(
+def test_content_status_and_legacy_suffixed_folders_are_not_renamed(tmp_path: Path) -> None:
+    library = tmp_path / "library"
+    canonical = create_structured_match(library, "第1轮-甲-乙")
+    report_folder = create_structured_match(library, "第2轮-丙-丁")
+    report_dir = report_folder / "output" / "report"
+    report_dir.mkdir(parents=True)
+    (report_dir / "report.pdf").write_bytes(b"%PDF")
+    legacy = create_structured_match(library, "第3轮-戊-己=1")
+    partial = create_structured_match(library, "第4轮-庚-辛")
+    write_canonical_annotations(canonical)
+    write_manifest(
+        partial,
+        {"first_half": ["completed", "pending"], "second_half": ["pending"]},
+    )
+    matches = {match.folder_name: match for match in scan_match_folders(library)}
+    assert is_match_folder_completed(matches[canonical.name]) is True
+    assert match_progress_percent(matches[canonical.name]) == 100.0
+    assert is_match_folder_completed(matches[report_folder.name]) is True
+    assert match_progress_percent(matches[report_folder.name]) == 100.0
+    assert is_match_folder_completed(matches[legacy.name]) is False
+    assert match_progress_percent(matches[legacy.name]) == 0.0
+    assert is_match_folder_completed(matches[partial.name]) is False
+    assert match_progress_percent(matches[partial.name]) == pytest.approx(100.0 / 3.0)
+    for folder in (canonical, report_folder, legacy, partial):
+        assert folder.is_dir()
+    assert not any(path.name.endswith("=1") for path in library.iterdir() if path != legacy)
+
+
+def test_match_queue_dialog_refreshes_content_status_without_renaming(
     qtbot, tmp_path: Path
 ) -> None:
     library = tmp_path / "library"
-    active_folder = create_structured_match(library, "第1轮-甲-乙=0")
-    queued_folder = create_structured_match(library, "第2轮-丙-丁=0")
+    initial = create_structured_match(library, "第1轮-甲-乙")
+    write_canonical_annotations(initial)
+    later = create_structured_match(library, "第2轮-丙-丁")
     controller = FakeProcessingController()
     manager = MatchQueueManager(
         controller,
@@ -756,19 +835,26 @@ def test_match_queue_dialog_skips_active_and_queued_folders_when_renaming(
     )
     dialog = MatchQueueDialog(manager, library)
     qtbot.addWidget(dialog)
+    dialog.show()
     try:
-        matches = scan_match_folders(library)
-        assert manager.enqueue(matches[0]) is True
-        assert manager.enqueue(matches[1]) is True
-        write_canonical_annotations(active_folder)
-        write_canonical_annotations(queued_folder)
-        dialog.rescan()
-        assert active_folder.is_dir()
-        assert queued_folder.is_dir()
-        assert not (library / "第1轮-甲-乙=1").exists()
-        assert not (library / "第2轮-丙-丁=1").exists()
+        assert dialog.table.rowCount() == 2
+        assert dialog.table.item(0, 3).text() == "√"
+        assert dialog.table.item(0, MATCH_PROGRESS_COLUMN).toolTip() == "100.00%"
+        assert dialog.table.cellWidget(0, ACTION_COLUMN).text() == "No Report"
+        assert dialog.table.cellWidget(1, ACTION_COLUMN).text() == "Start"
+        spin = dialog.table.cellWidget(1, WORKERS_COLUMN)
+        assert isinstance(spin, QSpinBox)
+        spin.setValue(6)
+        write_canonical_annotations(later)
+        dialog.refresh_progress()
+        assert initial.is_dir()
+        assert later.is_dir()
+        assert not any(path.name.endswith("=1") for path in library.iterdir())
+        assert dialog.table.item(1, 3).text() == "√"
+        assert dialog.table.item(1, MATCH_PROGRESS_COLUMN).toolTip() == "100.00%"
+        assert dialog.table.cellWidget(1, WORKERS_COLUMN).value() == 6
+        assert dialog.table.cellWidget(1, ACTION_COLUMN).text() == "No Report"
     finally:
-        manager.cancel_active()
         dialog.close()
         manager.shutdown()
         QApplication.processEvents()

@@ -299,26 +299,24 @@ def test_editor_toggle_is_rightmost_toolbar_action_and_editor_has_no_new_event_b
     assert window.editor_toggle_action in actions
     assert window.templates_action in actions
     assert window.templates_action.text() == "Templates..."
-    assert [actions.index(action) for action in actions if action.isSeparator()] == [14]
+    assert [actions.index(action) for action in actions if action.isSeparator()] == [12]
     assert window.main_toolbar.widgetForAction(actions[0]) is window.projects_button
     assert window.main_toolbar.widgetForAction(actions[1]) is window.events_csv_button
-    assert window.main_toolbar.widgetForAction(actions[2]) is window.metrics_button
+    assert window.main_toolbar.widgetForAction(actions[2]) is window.tools_button
+    assert not hasattr(window, "metrics_button")
     assert window.process_match_action not in actions
-    assert actions[3] is window.shortcuts_action
-    assert actions[4] is window.config_action
-    assert actions[5] is window.status_history_action
-    assert window.status_history_action.text() == "Status Log..."
-    assert actions[6] is window.match_queue_action
-    assert window.match_queue_action.text() == "Match Queue..."
-    assert window.main_toolbar.widgetForAction(actions[7]) is not None
-    assert actions[8] is window.templates_action
-    assert actions[9] is window.show_detections_action
-    assert actions[10] is window.show_ids_action
-    assert actions[11] is window.show_coords_action
-    assert actions[12] is window.show_pitch_lines_action
-    assert actions[13] is window.show_keypoints_action
-    assert actions[15] is window.editor_toggle_action
-    assert len(actions) == 16
+    assert actions[3] is window.config_action
+    assert actions[4] is window.match_queue_action
+    assert window.match_queue_action.text() == "Match Panel..."
+    assert window.main_toolbar.widgetForAction(actions[5]) is not None
+    assert actions[6] is window.templates_action
+    assert actions[7] is window.show_detections_action
+    assert actions[8] is window.show_ids_action
+    assert actions[9] is window.show_coords_action
+    assert actions[10] is window.show_pitch_lines_action
+    assert actions[11] is window.show_keypoints_action
+    assert actions[13] is window.editor_toggle_action
+    assert len(actions) == 14
     assert window.process_match_action.text() == "Process Match"
     assert window.process_match_action.isEnabled() is False
     assert not hasattr(window, "process_match_button")
@@ -347,8 +345,16 @@ def test_editor_toggle_is_rightmost_toolbar_action_and_editor_has_no_new_event_b
     assert csv_menu_actions[2].isSeparator()
     assert csv_menu_actions[3] is window.save_events_action
     assert csv_menu_actions[4] is window.autosave_action
-    assert window.metrics_button.text() == "Metrics"
-    assert window.metrics_button.menu() is window.metrics_menu
+    assert window.tools_button.text() == "Tools"
+    assert window.tools_button.menu() is window.tools_menu
+    tools_menu_actions = window.tools_menu.actions()
+    assert len(tools_menu_actions) == 4
+    assert tools_menu_actions[0].menu() is window.metrics_menu
+    assert tools_menu_actions[1].isSeparator()
+    assert tools_menu_actions[2] is window.shortcuts_action
+    assert tools_menu_actions[3] is window.status_history_action
+    assert window.status_history_action.text() == "Status Log..."
+    assert window.status_history_action not in actions
     metrics_menu_actions = window.metrics_menu.actions()
     assert [action.text() for action in metrics_menu_actions[:4]] == [
         "CPU",
@@ -373,7 +379,7 @@ def test_editor_toggle_is_rightmost_toolbar_action_and_editor_has_no_new_event_b
     assert window.fps_limit_spin not in [
         window.main_toolbar.widgetForAction(action) for action in actions
     ]
-    for button in (window.projects_button, window.events_csv_button, window.metrics_button):
+    for button in (window.projects_button, window.events_csv_button, window.tools_button):
         assert isinstance(button, QToolButton)
         assert button.popupMode() == QToolButton.ToolButtonPopupMode.InstantPopup
         assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextOnly

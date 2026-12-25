@@ -408,7 +408,7 @@ def test_find_project_video_returns_single_video_only(tmp_path: Path) -> None:
     assert find_project_video(multiple) is None
 
 
-def test_structured_project_root_discovers_input_output_assets(tmp_path: Path) -> None:
+def test_structured_project_root_discovers_data_input_output_assets(tmp_path: Path) -> None:
     match_root = tmp_path / "match"
     video_dir = match_root / "input" / "videos"
     events_dir = match_root / "input" / "events"
@@ -428,11 +428,12 @@ def test_structured_project_root_discovers_input_output_assets(tmp_path: Path) -
     assert is_structured_project_root(match_root) is True
     assert find_project_database(match_root) is None
     db_path = default_project_database_path(match_root)
-    assert db_path == match_root / "input" / "events" / "project.sqlite"
+    assert db_path == match_root / "data" / "project.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     db_path.write_bytes(b"")
     assert find_project_database(match_root) == db_path
     assert project_root_for(db_path) == match_root.resolve()
+    assert default_project_database_path(match_root) == db_path
     assert project_events_csv_path(match_root, "match") == csv_path
     assert sanitize_project_filename('A/B:C*?"<>|') == "A_B_C______"
     assert find_project_detection(match_root) == json_path
@@ -445,6 +446,24 @@ def test_structured_project_root_discovers_input_output_assets(tmp_path: Path) -
     assert project_events_csv_path(empty_match, "match") == (
         empty_match / "input" / "events" / "match-event-data.csv"
     )
+
+    legacy_events_match = tmp_path / "legacy_events_match"
+    (legacy_events_match / "input" / "events").mkdir(parents=True)
+    (legacy_events_match / "output").mkdir()
+    legacy_events_db = legacy_events_match / "input" / "events" / "project.sqlite"
+    legacy_events_db.write_bytes(b"")
+    assert find_project_database(legacy_events_match) == legacy_events_db
+    assert project_root_for(legacy_events_db) == legacy_events_match.resolve()
+
+    preferred_match = tmp_path / "preferred_match"
+    (preferred_match / "input" / "events").mkdir(parents=True)
+    (preferred_match / "output").mkdir()
+    (preferred_match / "input" / "events" / "project.sqlite").write_bytes(b"old")
+    (preferred_match / "data").mkdir()
+    preferred_db = preferred_match / "data" / "project.sqlite"
+    preferred_db.write_bytes(b"new")
+    assert find_project_database(preferred_match) == preferred_db
+    assert project_root_for(preferred_db) == preferred_match.resolve()
 
     legacy_match = tmp_path / "legacy_match"
     (legacy_match / "input" / "events").mkdir(parents=True)
@@ -487,7 +506,8 @@ def test_open_project_dialog_loads_structured_match_folder(
     events_dir = match_root / "input" / "events"
     events_dir.mkdir(parents=True)
     (match_root / "output").mkdir()
-    (match_root / "input" / "config.json").write_text(
+    (match_root / "data").mkdir()
+    (match_root / "data" / "config.json").write_text(
         '{"team_names": {"1": "阿坝", "2": "广元"}}', encoding="utf-8"
     )
     csv_path = events_dir / "match-event-data.csv"
@@ -521,7 +541,7 @@ def test_open_project_dialog_loads_structured_match_folder(
             window,
             lambda: window.event_service is not None and window.detection_index is not None,
         )
-        db_path = match_root / "input" / "events" / "project.sqlite"
+        db_path = match_root / "data" / "project.sqlite"
         assert db_path.is_file()
         assert window.active_project_path == db_path
         assert window.event_service is not None

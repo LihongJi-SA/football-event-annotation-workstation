@@ -65,10 +65,10 @@ def write_png(path: Path, color: str, width: int = 120, height: int = 180) -> Pa
     return path
 
 
-def test_find_formation_config_searches_project_and_ancestor_input(qapp, tmp_path: Path) -> None:
+def test_find_formation_config_searches_project_and_ancestor_data(qapp, tmp_path: Path) -> None:
     project_root = tmp_path / "match" / "output"
     project_root.mkdir(parents=True)
-    config_path = write_config(tmp_path / "match" / "input" / "config.json")
+    config_path = write_config(tmp_path / "match" / "data" / "config.json")
     found_path, data = find_formation_config(project_root)
     assert found_path == config_path
     assert data["team_names"]["1"] == "Alpha"
@@ -88,7 +88,7 @@ def test_load_formation_display_prefers_generated_png_and_falls_back_to_render(
     qapp, tmp_path: Path
 ) -> None:
     project_root = tmp_path / "project"
-    write_config(project_root / "input" / "config.json")
+    write_config(project_root / "data" / "config.json")
     png_path = write_png(
         project_root / "output" / "report" / "figs" / "formation_team1.png", "#123456"
     )
@@ -252,7 +252,7 @@ def test_formation_team_name_badge_is_larger_for_rendered_and_generated_images(
     assert QColor(image.pixel(badge_x, badge_y)).name() == "#ffffff"
 
     project_root = tmp_path / "generated"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     generated_path = project_root / "output" / "report" / "figs" / "formation_team1.png"
     generated_path.parent.mkdir(parents=True, exist_ok=True)
     generated = QImage(FORMATION_IMAGE_WIDTH, FORMATION_IMAGE_HEIGHT, QImage.Format.Format_RGB32)
@@ -271,7 +271,7 @@ def test_formation_team_name_badge_is_larger_for_rendered_and_generated_images(
 
 def test_load_formation_display_uses_team_names_without_lineups(qapp, tmp_path: Path) -> None:
     project_root = tmp_path / "names_only"
-    write_config(project_root / "input" / "config.json", {"team_names": {"1": "A", "2": "B"}})
+    write_config(project_root / "data" / "config.json", {"team_names": {"1": "A", "2": "B"}})
     display = load_formation_display(project_root)
     assert display.config_path is not None
     assert display.message == "Formation config has no team lineups."
@@ -290,7 +290,7 @@ def test_formation_click_positions_match_rendered_and_generated_layouts(
             "2": {"1": "GK", "79": "ST"},
         },
     }
-    write_config(project_root / "input" / "config.json", config)
+    write_config(project_root / "data" / "config.json", config)
     rendered = load_formation_display(project_root)
     rendered_team = rendered.teams[0]
     rendered_positions = {
@@ -325,7 +325,7 @@ def test_formation_click_positions_match_rendered_and_generated_layouts(
 
 def test_generated_png_player_markers_are_enlarged_and_clickable(qapp, tmp_path: Path) -> None:
     project_root = tmp_path / "generated_markers"
-    write_config(project_root / "input" / "config.json", CONFIG)
+    write_config(project_root / "data" / "config.json", CONFIG)
     generated_path = project_root / "output" / "report" / "figs" / "formation_team1.png"
     generated_path.parent.mkdir(parents=True, exist_ok=True)
     generated = QImage(FORMATION_IMAGE_WIDTH, FORMATION_IMAGE_HEIGHT, QImage.Format.Format_RGB32)

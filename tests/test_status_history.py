@@ -131,10 +131,12 @@ def test_main_window_toolbar_opens_status_history_dialog_with_recorded_messages(
     window.show()
     try:
         actions = window.main_toolbar.actions()
-        assert window.status_history_action in actions
+        assert window.status_history_action not in actions
+        assert window.status_history_action in window.tools_menu.actions()
         assert window.status_history_action.text() == "Status Log..."
-        assert actions[4] is window.config_action
-        assert actions[5] is window.status_history_action
+        assert actions[3] is window.config_action
+        assert actions[4] is window.match_queue_action
+        assert window.tools_button.menu() is window.tools_menu
         assert window.statusBar() is window.status_message_log
         assert "Not connected to a project." in [
             entry.message for entry in window.status_message_log.entries

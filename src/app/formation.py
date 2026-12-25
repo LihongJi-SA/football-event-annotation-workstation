@@ -9,11 +9,7 @@ from typing import Any
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen
 
-from app.project_config import (
-    find_project_config,
-    save_project_config,
-    team_names_from_config,
-)
+from app.project_config import find_project_config, team_names_from_config
 
 FORMATION_IMAGE_WIDTH = 598
 FORMATION_IMAGE_HEIGHT = 887
@@ -210,14 +206,6 @@ class FormationDisplay:
     message: str = ""
 
 
-@dataclass(frozen=True, slots=True)
-class FormationConfigSync:
-    changed: bool = False
-    config_path: str | None = None
-    error: str | None = None
-    formations: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
-
-
 def _app_font(pixel_size: int, *, bold: bool = False) -> QFont:
     font = QFont()
     font.setFamilies(["Microsoft YaHei", "SimHei", "DejaVu Sans", "Arial"])
@@ -234,6 +222,17 @@ def _team_titles(config: dict) -> dict[str, str]:
     return team_names_from_config(config)
 
 
+def _parse_player_role(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        role = raw.strip().upper()
+    elif isinstance(raw, dict):
+        role_value = raw.get("role")
+        role = role_value.strip().upper() if isinstance(role_value, str) else ""
+    else:
+        return None
+    return role or None
+
+
 def _team_formations(config: dict) -> dict[str, dict[str, str]]:
     raw = config.get("formation")
     formations: dict[str, dict[str, str]] = {}
@@ -244,16 +243,15 @@ def _team_formations(config: dict) -> dict[str, dict[str, str]]:
         if not isinstance(team_raw, dict):
             continue
         entries: dict[str, str] = {}
-        for player_id, role in team_raw.items():
+        for player_id, value in team_raw.items():
             if not isinstance(player_id, str) or player_id.startswith("_"):
                 continue
-            if not isinstance(role, str):
+            role = _parse_player_role(value)
+            if role is None:
                 continue
-            cleaned = role.strip().upper()
-            if not cleaned:
-                continue
-            entries[player_id.strip()] = cleaned
-        formations[team_id] = entries
+            entries[player_id.strip()] = role
+        if entries:
+            formations[team_id] = entries
     return formations
 
 
@@ -665,6 +663,22 @@ def revert_substitution_swaps(
     return reverted
 
 
+def formation_lineups_with_substitutions(
+    display: FormationDisplay, events: Iterable[Any]
+) -> dict[str, set[str]]:
+    swaps = _all_substitution_swaps(events)
+    lineups: dict[str, set[str]] = {}
+    for team in display.teams:
+        if not team.roles:
+            continue
+        players = {player_id for player_id, _role in team.roles}
+        for player_out, player_in in swaps.get(team.team_id, ()):
+            players.add(player_out)
+            players.add(player_in)
+        lineups[team.team_id] = players
+    return lineups
+
+
 def display_with_substitutions(
     display: FormationDisplay,
     events: Iterable[Any],
@@ -673,8 +687,7 @@ def display_with_substitutions(
 ) -> FormationDisplay:
     events = tuple(events)
     active_swaps = substitution_swaps(events, half, match_time_ms)
-    all_swaps = _all_substitution_swaps(events)
-    if not all_swaps:
+    if not active_swaps:
         return display
     teams: list[FormationTeamDisplay] = []
     replaced = False
@@ -683,10 +696,8 @@ def display_with_substitutions(
         if not base_roles:
             teams.append(team)
             continue
-        team_all_swaps = all_swaps.get(team.team_id, [])
         team_swaps = active_swaps.get(team.team_id, [])
-        baseline_roles = revert_substitution_swaps(base_roles, team_all_swaps)
-        updated_roles, _changed = apply_substitution_swaps(baseline_roles, team_swaps)
+        updated_roles, _changed = apply_substitution_swaps(base_roles, team_swaps)
         if updated_roles == base_roles:
             teams.append(team)
             continue
@@ -723,49 +734,6 @@ def display_with_substitutions(
         teams=(first, second),
         message=display.message,
     )
-
-
-def sync_formation_config_with_substitutions(
-    project_root: str | Path,
-    old_events: Iterable[Any],
-    new_events: Iterable[Any],
-) -> FormationConfigSync:
-    old_swaps = _all_substitution_swaps(old_events)
-    new_swaps = _all_substitution_swaps(new_events)
-    if old_swaps == new_swaps:
-        return FormationConfigSync(False)
-    config_path, config = find_project_config(project_root)
-    if config_path is None:
-        return FormationConfigSync(False)
-    formations = _team_formations(config)
-    if not formations:
-        return FormationConfigSync(False, str(config_path))
-    formation_section = config.get("formation")
-    if not isinstance(formation_section, dict):
-        return FormationConfigSync(False, str(config_path))
-    changed = False
-    for team_id, current_roles in formations.items():
-        baseline_roles = revert_substitution_swaps(current_roles, old_swaps.get(team_id, ()))
-        desired_roles, _applied = apply_substitution_swaps(
-            baseline_roles, new_swaps.get(team_id, ())
-        )
-        if desired_roles == current_roles:
-            continue
-        existing_team = formation_section.get(team_id)
-        updated_team: dict[str, Any] = {}
-        if isinstance(existing_team, dict):
-            for key, value in existing_team.items():
-                if isinstance(key, str) and key.startswith("_"):
-                    updated_team[key] = value
-        updated_team.update(desired_roles)
-        formation_section[team_id] = updated_team
-        changed = True
-    if changed:
-        config["formation"] = formation_section
-        save_project_config(config_path, config)
-    final_formations = _team_formations(config)
-    payload = tuple((team_id, tuple(roles.items())) for team_id, roles in final_formations.items())
-    return FormationConfigSync(changed, str(config_path), None, payload)
 
 
 def load_formation_display(project_root: str | Path) -> FormationDisplay:

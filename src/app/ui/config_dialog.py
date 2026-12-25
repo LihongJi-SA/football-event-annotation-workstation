@@ -114,7 +114,8 @@ class ConfigDialog(QDialog):
             page_layout = QVBoxLayout(page)
             note = QLabel(
                 f"Team {team_id} lineup: player number and position. "
-                "config.json stores each player's position. Leave the table empty if unknown.",
+                "config.json stores the starting lineup; substitutions do not modify it. "
+                "Leave the table empty if unknown.",
                 page,
             )
             note.setWordWrap(True)
@@ -223,17 +224,19 @@ class ConfigDialog(QDialog):
             team_raw = formation.get(team_id)
             if not isinstance(team_raw, dict):
                 continue
-            for player_id, role in team_raw.items():
+            for player_id, value in team_raw.items():
                 if not isinstance(player_id, str) or player_id.startswith("_"):
                     continue
-                pos_text = role.strip().upper() if isinstance(role, str) else ""
+                if isinstance(value, str):
+                    pos_text = value.strip().upper()
+                elif isinstance(value, dict):
+                    role_value = value.get("role")
+                    pos_text = role_value.strip().upper() if isinstance(role_value, str) else ""
+                else:
+                    pos_text = ""
                 if not player_id.strip() and not pos_text:
                     continue
-                self.add_formation_row(
-                    team_id,
-                    player_id=player_id.strip(),
-                    pos=pos_text,
-                )
+                self.add_formation_row(team_id, player_id=player_id.strip(), pos=pos_text)
         self._busy = False
         self.save_button.setEnabled(True)
         self.close_button.setEnabled(True)

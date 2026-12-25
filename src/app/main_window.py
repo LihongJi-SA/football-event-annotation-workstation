@@ -88,12 +88,11 @@ from app.detection.project_assets import (
     sanitize_project_filename,
 )
 from app.formation import (
-    FormationConfigSync,
     FormationDisplay,
     display_with_substitutions,
+    formation_lineups_with_substitutions,
     load_formation_display,
     substitution_swaps,
-    sync_formation_config_with_substitutions,
 )
 from app.history.command_manager import HistoryActionResult
 from app.processing.device_metrics import (
@@ -272,6 +271,7 @@ class MainWindow(QMainWindow):
         self._formation_project_root: str | None = None
         self._formation_base_display: FormationDisplay | None = None
         self._formation_swaps_key: tuple | None = None
+        self._formation_lineup_key: tuple | None = None
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setInterval(DEFAULT_AUTOSAVE_INTERVAL_MINUTES * 60 * 1000)
         self._autosave_timer.timeout.connect(self._on_autosave_timeout)
@@ -488,10 +488,10 @@ class MainWindow(QMainWindow):
             "Open the status message history window recording bottom-left notifications"
         )
 
-        self.match_queue_action = QAction("Match Queue...", self)
+        self.match_queue_action = QAction("Match Panel...", self)
         self.match_queue_action.setToolTip(
-            "Scan all match folders, show processing progress, and queue Process Match runs "
-            "one match at a time"
+            "Scan all match folders, show match processing and annotation progress, and queue "
+            "Process Match runs one match at a time"
         )
 
         self.mac_paths_action = QAction("Project Folder...", self)
@@ -583,19 +583,22 @@ class MainWindow(QMainWindow):
         self.fps_limit_action.setDefaultWidget(self.fps_limit_row)
         self.metrics_menu.addAction(self.fps_limit_action)
 
-        self.metrics_button = QToolButton(toolbar)
-        self.metrics_button.setText("Metrics")
-        self.metrics_button.setToolTip(
-            "Choose which telemetry values appear in the Process Match metrics row and set "
-            "the pipeline FPS limit"
+        self.tools_menu = QMenu("Tools", self)
+        if not self.mac_mode:
+            self.tools_menu.addMenu(self.metrics_menu)
+            self.tools_menu.addSeparator()
+        self.tools_menu.addAction(self.shortcuts_action)
+        self.tools_menu.addAction(self.status_history_action)
+        self.tools_button = QToolButton(toolbar)
+        self.tools_button.setText("Tools")
+        self.tools_button.setToolTip(
+            "Open metrics display settings, the keyboard shortcut reference, and the status log"
         )
-        self.metrics_button.setMenu(self.metrics_menu)
-        self.metrics_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.metrics_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.metrics_button.setAutoRaise(True)
+        self.tools_button.setMenu(self.tools_menu)
+        self.tools_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.tools_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.tools_button.setAutoRaise(True)
         if self.mac_mode:
-            self.metrics_button.setEnabled(False)
-            self.metrics_button.setVisible(False)
             self.fps_limit_spin.setEnabled(False)
 
         for action in (
@@ -640,11 +643,8 @@ class MainWindow(QMainWindow):
 
         toolbar.addWidget(self.projects_button)
         toolbar.addWidget(self.events_csv_button)
-        if not self.mac_mode:
-            toolbar.addWidget(self.metrics_button)
-        toolbar.addAction(self.shortcuts_action)
+        toolbar.addWidget(self.tools_button)
         toolbar.addAction(self.config_action)
-        toolbar.addAction(self.status_history_action)
         if self.mac_mode:
             toolbar.addAction(self.mac_paths_action)
         else:
@@ -1550,58 +1550,8 @@ class MainWindow(QMainWindow):
         self._update_history_actions()
         return task_id
 
-    def _mutation_task(self, service: EventService, mutation):
-        project_path = self._active_project_path
-        root = project_root_for(project_path) if project_path is not None else None
-        old_events = tuple(service.events)
-
-        def run():
-            result = mutation()
-            if root is None:
-                return result, FormationConfigSync(False)
-            try:
-                sync = sync_formation_config_with_substitutions(
-                    root, old_events, tuple(service.events)
-                )
-            except Exception as exc:
-                sync = FormationConfigSync(False, error=str(exc))
-            return result, sync
-
-        return run
-
-    @staticmethod
-    def _mutation_outcome(result: object) -> tuple[object, FormationConfigSync]:
-        if (
-            isinstance(result, tuple)
-            and len(result) == 2
-            and isinstance(result[1], FormationConfigSync)
-        ):
-            return result[0], result[1]
-        return result, FormationConfigSync(False)
-
-    @staticmethod
-    def _formation_sync_warning(sync: FormationConfigSync | None) -> str:
-        if sync is None or not sync.error:
-            return ""
-        return f" Formation config sync failed: {sync.error}"
-
-    def _apply_formation_sync(self, sync: FormationConfigSync) -> None:
-        if not sync.changed:
-            self._refresh_formation_substitutions()
-            return
-        self._load_project_formation()
-        if sync.formations:
-            lineups = {
-                team_id: {player_id for player_id, _role in roles}
-                for team_id, roles in sync.formations
-                if roles
-            }
-            self.event_editor.set_team_lineups(lineups)
-        dialog = self._config_dialog
-        project_path = self._active_project_path
-        if dialog is not None and not dialog.is_busy and project_path is not None:
-            root = project_root_for(project_path)
-            self._submit_event_task("load_config", partial(load_editable_config, root))
+    def _mutation_task(self, _service: EventService, mutation):
+        return mutation
 
     def _workspace_state_dict(self) -> dict[str, object]:
         editor_visible = bool(self.editor_toggle_action.isChecked())
@@ -2123,13 +2073,12 @@ class MainWindow(QMainWindow):
         self,
         service: EventService,
         result: object,
-        sync: FormationConfigSync | None = None,
     ) -> None:
         if not isinstance(result, HistoryActionResult):
             return
         self.event_editor.set_busy(False)
         self.event_table.set_events(service.events)
-        self._apply_formation_sync(sync or FormationConfigSync(False))
+        self._refresh_formation_substitutions()
         event = result.event
         if event is not None and event.id is not None:
             self.event_table.select_event_id(event.id)
@@ -2153,8 +2102,6 @@ class MainWindow(QMainWindow):
                 )
                 self.event_table.clear_selection()
         message = result.description
-        if sync is not None and sync.error:
-            message += f" Formation config sync failed: {sync.error}"
         self.statusBar().showMessage(message, 8000)
 
     @Slot()
@@ -2224,7 +2171,6 @@ class MainWindow(QMainWindow):
                 auto_rescan=False,
             )
             dialog.finished.connect(self._on_match_queue_dialog_finished)
-            dialog.foldersRenamed.connect(self._on_match_queue_folders_renamed)
             dialog.libraryRootChanged.connect(self._on_match_queue_library_changed)
             self._match_queue_dialog = dialog
         self._match_queue_dialog.rescan()
@@ -2293,62 +2239,6 @@ class MainWindow(QMainWindow):
             dialog.set_error(error)
         else:
             dialog.clear_error()
-
-    @staticmethod
-    def _rebase_path(path: Path | None, old_root: Path, new_root: Path) -> Path | None:
-        if path is None:
-            return None
-        try:
-            relative = Path(path).resolve().relative_to(old_root.resolve())
-        except (OSError, ValueError):
-            return path
-        return new_root.resolve() / relative
-
-    @classmethod
-    def _rebase_path_text(cls, value: str | None, old_root: Path, new_root: Path) -> str | None:
-        if not value:
-            return value
-        rebased = cls._rebase_path(Path(value), old_root, new_root)
-        return str(rebased) if rebased is not None else value
-
-    @Slot(object)
-    def _on_match_queue_folders_renamed(self, renames: object) -> None:
-        if not isinstance(renames, (list, tuple)):
-            return
-        for item in renames:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                continue
-            old_root = Path(str(item[0]))
-            new_root = Path(str(item[1]))
-            self._active_project_path = self._rebase_path(
-                self._active_project_path, old_root, new_root
-            )
-            self._live_processing_project_path = self._rebase_path(
-                self._live_processing_project_path, old_root, new_root
-            )
-            self._pending_open_video_path = self._rebase_path(
-                self._pending_open_video_path, old_root, new_root
-            )
-            self._workspace_video_path = self._rebase_path_text(
-                self._workspace_video_path, old_root, new_root
-            )
-            self._workspace_detection_path = self._rebase_path_text(
-                self._workspace_detection_path, old_root, new_root
-            )
-            self._pending_live_detection_path = self._rebase_path_text(
-                self._pending_live_detection_path, old_root, new_root
-            )
-            if self._event_service is not None:
-                self._event_service.database.path = self._rebase_path(
-                    self._event_service.database.path, old_root, new_root
-                )
-            for state in self._half_states.values():
-                if not isinstance(state, dict):
-                    continue
-                for key in ("video_path", "detection_path"):
-                    value = state.get(key)
-                    if isinstance(value, str):
-                        state[key] = self._rebase_path_text(value, old_root, new_root)
 
     @Slot()
     def _on_match_queue_dialog_finished(self) -> None:
@@ -2875,6 +2765,7 @@ class MainWindow(QMainWindow):
         self.event_table.set_team_labels(None)
         self._formation_base_display = None
         self._formation_swaps_key = None
+        self._formation_lineup_key = None
         if project_path is None:
             self._formation_project_root = None
             self.formation_panel.set_placeholder("No project open")
@@ -3095,13 +2986,12 @@ class MainWindow(QMainWindow):
                 )
                 return
         if kind in {"undo", "redo", "recover_event"}:
-            history_result, sync = self._mutation_outcome(result)
-            if isinstance(history_result, HistoryActionResult):
+            if isinstance(result, HistoryActionResult):
                 service = self._event_service
                 if service is None:
                     self.event_editor.set_busy(False)
                     return
-                self._apply_history_result(service, history_result, sync)
+                self._apply_history_result(service, result)
                 return
         if kind == "load_history" and isinstance(result, tuple) and len(result) == 3:
             dialog = self._history_dialog
@@ -3143,7 +3033,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Backup saved to {name}.", 10000)
             return
         if kind in {"create_event", "update_event"}:
-            event, sync = self._mutation_outcome(result)
+            event = result
             if isinstance(event, EventRecord):
                 service = self._event_service
                 if service is None:
@@ -3151,7 +3041,7 @@ class MainWindow(QMainWindow):
                     return
                 self.event_editor.set_busy(False)
                 self.event_table.set_events(service.events)
-                self._apply_formation_sync(sync)
+                self._refresh_formation_substitutions()
                 self.event_table.clear_selection()
                 self.event_table.scroll_to_top()
                 self.event_editor.prepare_next_event_after_save(
@@ -3160,17 +3050,17 @@ class MainWindow(QMainWindow):
                 self.video_canvas.setFocus(Qt.FocusReason.OtherFocusReason)
                 time_text = format_clock(event.match_time_ms or 0)
                 message = f"Saved event #{event.id} ({event.event_type}, {time_text})."
-                self.statusBar().showMessage(message + self._formation_sync_warning(sync), 6000)
+                self.statusBar().showMessage(message, 6000)
                 return
         if kind == "update_event_table":
-            event, sync = self._mutation_outcome(result)
+            event = result
             if isinstance(event, EventRecord):
                 service = self._event_service
                 self._pending_table_update_event_id = None
                 if service is None:
                     return
                 self.event_table.set_events(service.events)
-                self._apply_formation_sync(sync)
+                self._refresh_formation_substitutions()
                 if event.id is not None:
                     self.event_table.select_event_id(event.id)
                 editor = self.event_editor
@@ -3188,34 +3078,31 @@ class MainWindow(QMainWindow):
                         return
                     editor.load_event(event, template)
                 message = f"Updated event #{event.id}."
-                self.statusBar().showMessage(message + self._formation_sync_warning(sync), 5000)
+                self.statusBar().showMessage(message, 5000)
                 return
         if kind == "delete_event":
-            _deleted, sync = self._mutation_outcome(result)
             service = self._event_service
             if service is None:
                 self.event_editor.set_busy(False)
                 return
             self.event_editor.set_busy(False)
             self.event_table.set_events(service.events)
-            self._apply_formation_sync(sync)
+            self._refresh_formation_substitutions()
             self.event_editor.start_new_event(
                 context=self._current_video_context(),
                 event_type=self._default_new_event_type(),
             )
             self.event_table.clear_selection()
-            self.statusBar().showMessage(
-                "Event deleted." + self._formation_sync_warning(sync), 5000
-            )
+            self.statusBar().showMessage("Event deleted.", 5000)
             return
         if kind == "import_csv":
-            imported, sync = self._mutation_outcome(result)
+            imported = result
             if isinstance(imported, ImportResult):
                 service = self._event_service
                 if service is None:
                     return
                 self.event_table.set_events(service.events)
-                self._apply_formation_sync(sync)
+                self._refresh_formation_substitutions()
                 self.event_editor.start_new_event(
                     context=self._current_video_context(),
                     event_type=self._default_new_event_type(),
@@ -3223,7 +3110,7 @@ class MainWindow(QMainWindow):
                 self.event_table.clear_selection()
                 self.statusBar().showMessage(
                     f"Imported {imported.imported_count} event(s). Project now has "
-                    f"{service.event_count()} event(s)." + self._formation_sync_warning(sync),
+                    f"{service.event_count()} event(s).",
                     10000,
                 )
                 return
@@ -3277,6 +3164,7 @@ class MainWindow(QMainWindow):
                 return
             self._formation_base_display = result
             self._formation_swaps_key = None
+            self._formation_lineup_key = None
             self._refresh_formation_substitutions()
             labels = {
                 team.team_id: team.title
@@ -3284,12 +3172,6 @@ class MainWindow(QMainWindow):
                 if team.title and team.title != f"Team {team.team_id}"
             }
             self.event_editor.set_team_labels(labels or None)
-            lineups = {
-                team.team_id: {player_id for player_id, _role in team.roles}
-                for team in result.teams
-                if team.roles
-            }
-            self.event_editor.set_team_lineups(lineups)
             self.event_table.set_team_labels(labels or None)
             return
         if kind in {"export_csv", "export_json"}:
@@ -3979,6 +3861,13 @@ class MainWindow(QMainWindow):
             return
         service = self._event_service
         events = service.events if service is not None else ()
+        lineups = formation_lineups_with_substitutions(display, events)
+        lineup_key = tuple(
+            (team_id, tuple(sorted(players))) for team_id, players in sorted(lineups.items())
+        )
+        if lineup_key != self._formation_lineup_key:
+            self._formation_lineup_key = lineup_key
+            self.event_editor.set_team_lineups(lineups or None)
         if self._current_presentation is not None:
             match_ms = self._timeline.match_ms_from_elapsed_ms(
                 self._current_presentation.elapsed_ms
