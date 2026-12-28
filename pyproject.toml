@@ -8,6 +8,11 @@ dependencies = [
     "av>=13,<17",
     "numpy>=2.0",
     "pydantic>=2.8",
+    "matplotlib>=3.9",
+    "mplsoccer>=1.5",
+    "networkx>=3.3",
+    "xgboost>=2.0",
+    "scikit-learn>=1.4",
 ]
 
 [dependency-groups]
@@ -25,7 +30,7 @@ addopts = "-ra"
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-extend-exclude = ["src/pipeline"]
+extend-exclude = ["src/pipeline", "src/report"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

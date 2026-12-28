@@ -180,7 +180,10 @@ class _SourceBadgeLabel(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def set_source_text(self, text: str) -> None:
-        self._source_text = str(text)
+        value = str(text)
+        if value == self._source_text and self.toolTip():
+            return
+        self._source_text = value
         self.setToolTip(
             f"Field source: {self._source_text}; "
             "automatic values can be filled from video or detections"
@@ -676,6 +679,7 @@ class EventEditorWidget(QWidget):
         self._highlighted_fields: set[str] = set()
         self._highlight_base_palettes: dict[str, QPalette] = {}
         self._highlight_fade_elapsed_ms = 0
+        self._last_validation_key: object = None
         self._highlight_timer = QTimer(self)
         self._highlight_timer.setSingleShot(True)
         self._highlight_timer.timeout.connect(self._start_alignment_highlight_fade)
@@ -907,6 +911,7 @@ class EventEditorWidget(QWidget):
 
     def _build_form(self, template: EventTemplate) -> None:
         self._clear_form()
+        self._last_validation_key = None
         visible_fields = [
             template_field
             for template_field in self._editor_visible_fields(template)
@@ -1483,7 +1488,7 @@ class EventEditorWidget(QWidget):
     def set_video_context(self, context: VideoFrameContext | None) -> None:
         self._video_context = context
 
-    def _apply_context_to_draft(self, context: VideoFrameContext) -> None:
+    def _apply_context_to_draft(self, context: VideoFrameContext, *, refresh: bool = True) -> None:
         self._draft = self._draft.set_values(
             {"half": context.half, "time": context.match_time_ms}
         ).with_metadata(
@@ -1499,7 +1504,8 @@ class EventEditorWidget(QWidget):
         self._parse_errors.pop("time", None)
         self._parse_errors.pop("frame", None)
         self._sync_widgets_from_draft()
-        self._refresh_validation_display()
+        if refresh:
+            self._refresh_validation_display()
 
     def apply_current_video_frame(self) -> None:
         context = self._video_context
@@ -1508,8 +1514,8 @@ class EventEditorWidget(QWidget):
             return
         if self._busy:
             return
-        self._apply_context_to_draft(context)
         self._errors_visible = True
+        self._apply_context_to_draft(context, refresh=False)
         self._update_badges()
         self._refresh_validation_display()
         clock = format_clock(context.match_time_ms)
@@ -2114,12 +2120,21 @@ class EventEditorWidget(QWidget):
                 messages.append(self._format_issue_for_field(name, issue))
         return messages
 
-    def _refresh_validation_display(self) -> None:
+    def _refresh_validation_display(self) -> list[ValidationIssue]:
         issues = self.validate_draft()
         visible_issues = issues if self._errors_visible else []
         self._show_validation_issues(visible_issues)
+        return issues
 
     def _show_validation_issues(self, visible_issues: list[ValidationIssue]) -> None:
+        key = (
+            tuple((issue.field, issue.message) for issue in visible_issues),
+            tuple(sorted(self._highlighted_fields)),
+            self._highlight_fade_elapsed_ms,
+        )
+        if key == self._last_validation_key:
+            return
+        self._last_validation_key = key
         if self._active_template is not None:
             for template_field in self._editor_visible_fields(self._active_template):
                 name = template_field.name
@@ -2173,8 +2188,7 @@ class EventEditorWidget(QWidget):
         if self._busy:
             return
         self._errors_visible = True
-        self._refresh_validation_display()
-        issues = self.validate_draft()
+        issues = self._refresh_validation_display()
         if issues:
             first_field = issues[0].field
             widget = (
@@ -2201,12 +2215,16 @@ class EventEditorWidget(QWidget):
             )
         self.saveRequested.emit(record)
 
-    def _on_clear_clicked(self) -> None:
+    def clear_draft(self, status: str = "Draft cleared — new event form.") -> bool:
         if self._busy:
-            return
+            return False
         self.start_new_event(context=self._video_context)
-        self._set_status("Draft cleared — new event form.")
+        self._set_status(status)
         self.draftCleared.emit()
+        return True
+
+    def _on_clear_clicked(self) -> None:
+        self.clear_draft()
 
     def _on_jump_backward_clicked(self) -> None:
         self.jumpRequested.emit(-5.0)

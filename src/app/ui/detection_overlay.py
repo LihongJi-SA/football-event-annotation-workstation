@@ -4,6 +4,7 @@ from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, QRectF, Qt, S
 from PySide6.QtGui import (
     QColor,
     QDrag,
+    QFontMetrics,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -42,6 +43,35 @@ _PITCH_LINE_COLOR = QColor(248, 113, 113, 235)
 _PITCH_LINE_HALO_COLOR = QColor(0, 0, 0, 150)
 _KEYPOINT_COLOR = QColor(255, 255, 255, 245)
 _KEYPOINT_HALO_COLOR = QColor(0, 0, 0, 200)
+
+
+def _map_point(
+    mapping: tuple[float, float, float, float, int, int],
+    video_x: float,
+    video_y: float,
+) -> QPointF | None:
+    rect_x, rect_y, rect_w, rect_h, frame_width, frame_height = mapping
+    if rect_w <= 0.0 or rect_h <= 0.0 or frame_width <= 0 or frame_height <= 0:
+        return None
+    return QPointF(
+        rect_x + video_x / frame_width * rect_w,
+        rect_y + video_y / frame_height * rect_h,
+    )
+
+
+def _map_bbox(
+    mapping: tuple[float, float, float, float, int, int],
+    bbox: tuple[float, float, float, float],
+) -> QRectF:
+    rect_x, rect_y, rect_w, rect_h, frame_width, frame_height = mapping
+    if rect_w <= 0.0 or rect_h <= 0.0 or frame_width <= 0 or frame_height <= 0:
+        return QRectF()
+    x1, y1, x2, y2 = bbox
+    left = rect_x + x1 / frame_width * rect_w
+    top = rect_y + y1 / frame_height * rect_h
+    right = rect_x + x2 / frame_width * rect_w
+    bottom = rect_y + y2 / frame_height * rect_h
+    return QRectF(left, top, max(0.0, right - left), max(0.0, bottom - top))
 
 
 class DetectionOverlayWidget(QWidget):
@@ -415,8 +445,10 @@ class DetectionOverlayWidget(QWidget):
         *,
         selected: bool,
         pending: bool,
+        mapping: tuple[float, float, float, float, int, int],
+        metrics: QFontMetrics,
     ) -> None:
-        rect = self._canvas.video_bbox_to_widget_rect(record.bbox)
+        rect = _map_bbox(mapping, record.bbox)
         if rect.width() <= 0.0 and rect.height() <= 0.0:
             return
         color = _SELECTED_COLOR if selected else _KIND_COLORS.get(record.kind, _DEFAULT_COLOR)
@@ -435,7 +467,6 @@ class DetectionOverlayWidget(QWidget):
         text = self._label_text(record, selected=selected)
         if not text:
             return
-        metrics = painter.fontMetrics()
         text_width = metrics.horizontalAdvance(text)
         text_height = metrics.height()
         x = max(0.0, min(rect.left(), self.width() - text_width - 6.0))
@@ -460,14 +491,15 @@ class DetectionOverlayWidget(QWidget):
         homography: PitchHomography,
         frame_width: int,
         frame_height: int,
+        mapping: tuple[float, float, float, float, int, int],
     ) -> None:
         projected = project_pitch_lines(
             homography, frame_width, frame_height
         ) + project_pitch_circle(homography, frame_width, frame_height)
         widget_segments: list[tuple[QPointF, QPointF]] = []
         for start_x, start_y, end_x, end_y in projected:
-            start = self._canvas.video_to_widget_point(start_x, start_y)
-            end = self._canvas.video_to_widget_point(end_x, end_y)
+            start = _map_point(mapping, start_x, start_y)
+            end = _map_point(mapping, end_x, end_y)
             if start is None or end is None:
                 continue
             widget_segments.append((start, end))
@@ -505,13 +537,15 @@ class DetectionOverlayWidget(QWidget):
         keypoints: tuple[tuple[str, float, float], ...],
         frame_width: int,
         frame_height: int,
+        mapping: tuple[float, float, float, float, int, int],
+        metrics: QFontMetrics,
     ) -> None:
         for _label, image_x, image_y in keypoints:
             if image_x < 0.0 or image_y < 0.0:
                 continue
             if image_x >= frame_width or image_y >= frame_height:
                 continue
-            point = self._canvas.video_to_widget_point(image_x, image_y)
+            point = _map_point(mapping, image_x, image_y)
             if point is None:
                 continue
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -523,7 +557,6 @@ class DetectionOverlayWidget(QWidget):
             text = format_keypoint_coordinate(_label)
             if text is None:
                 continue
-            metrics = painter.fontMetrics()
             text_width = metrics.horizontalAdvance(text)
             text_height = metrics.height()
             label_x = min(max(0.0, point.x() + 7.0), self.width() - text_width - 6.0)
@@ -561,12 +594,24 @@ class DetectionOverlayWidget(QWidget):
             if font.pointSize() > 8:
                 font.setPointSize(8)
                 painter.setFont(font)
+            metrics = painter.fontMetrics()
+            rect = self._canvas.video_rect()
+            mapping = (
+                rect.x(),
+                rect.y(),
+                rect.width(),
+                rect.height(),
+                frame_width,
+                frame_height,
+            )
 
             if draw_pitch_lines:
                 assert homography is not None
-                self._draw_pitch_lines(painter, homography, frame_width, frame_height)
+                self._draw_pitch_lines(painter, homography, frame_width, frame_height, mapping)
             if keypoints:
-                self._draw_keypoints(painter, keypoints, frame_width, frame_height)
+                self._draw_keypoints(
+                    painter, keypoints, frame_width, frame_height, mapping, metrics
+                )
             if not detections:
                 return
 
@@ -582,6 +627,8 @@ class DetectionOverlayWidget(QWidget):
                     record,
                     selected=False,
                     pending=record.detection_id in pending_ids,
+                    mapping=mapping,
+                    metrics=metrics,
                 )
             if selected is not None:
                 self._draw_box(
@@ -589,6 +636,8 @@ class DetectionOverlayWidget(QWidget):
                     selected,
                     selected=True,
                     pending=selected.detection_id in pending_ids,
+                    mapping=mapping,
+                    metrics=metrics,
                 )
         finally:
             painter.end()

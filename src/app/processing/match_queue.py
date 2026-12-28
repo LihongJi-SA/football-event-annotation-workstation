@@ -145,8 +145,10 @@ def _canonical_annotations_complete(project_root: Path) -> bool:
     return bool(videos)
 
 
-def match_progress_percent(match: MatchFolder) -> float:
-    if match_report_ready(match):
+def match_progress_percent(match: MatchFolder, *, report_ready: bool | None = None) -> float:
+    if report_ready is None:
+        report_ready = match_report_ready(match)
+    if report_ready:
         return 100.0
     counts = manifest_progress_counts(match.path)
     if counts is not None:
@@ -162,8 +164,27 @@ def format_match_progress(percent: float) -> str:
     return f"{clamped:.2f}%"
 
 
+def _report_pdf_exists(root: Path) -> bool:
+    report_dir = root / "output" / "report"
+    if not report_dir.is_dir():
+        return False
+    stack = [str(report_dir)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.is_file() and os.path.splitext(entry.name)[1].lower() == ".pdf":
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            continue
+    return False
+
+
 def match_report_ready(match: MatchFolder) -> bool:
-    return (match.path / "output" / "report" / "report.pdf").is_file()
+    return _report_pdf_exists(match.path)
 
 
 _VIDEO_FRAME_COUNT_CACHE: dict[tuple[str, int, int], int | None] = {}
@@ -261,7 +282,7 @@ def latest_annotated_event_frames(project_root: str | Path) -> dict[int, int]:
 
 def annotation_progress_percent(project_root: str | Path) -> float:
     root = Path(project_root)
-    if (root / "output" / "report" / "report.pdf").is_file():
+    if _report_pdf_exists(root):
         return 100.0
     latest = latest_annotated_event_frames(root)
     if not latest:
@@ -291,8 +312,10 @@ def annotation_progress_percent(project_root: str | Path) -> float:
     return max(0.0, min(100.0, latest_position * 100.0 / total_frames))
 
 
-def is_match_folder_completed(match: MatchFolder) -> bool:
-    if match_report_ready(match):
+def is_match_folder_completed(match: MatchFolder, *, report_ready: bool | None = None) -> bool:
+    if report_ready is None:
+        report_ready = match_report_ready(match)
+    if report_ready:
         return True
     if is_match_fully_processed(match.path):
         return True

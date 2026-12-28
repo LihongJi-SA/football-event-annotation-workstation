@@ -233,13 +233,18 @@ class EventTableWidget(QTableWidget):
             for index, record in enumerate(collection_order)
             if record.id is not None
         }
-        visible = [
-            record
-            for record in records
-            if (record.event_type or "") not in self._hidden_event_types
-        ]
+        if self._hidden_event_types:
+            visible = [
+                record
+                for record in records
+                if (record.event_type or "") not in self._hidden_event_types
+            ]
+        else:
+            visible = records
         if self._order_mode == ORDER_FRAME:
             self._events = sorted(visible, key=_frame_sort_key)
+        elif not self._hidden_event_types:
+            self._events = collection_order
         else:
             self._events = sorted(visible, key=_collection_sort_key, reverse=True)
         self._populate()
@@ -276,6 +281,8 @@ class EventTableWidget(QTableWidget):
     def _populate(self) -> None:
         previous = self._syncing
         self._syncing = True
+        updates = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
         try:
             self.clearSpans()
             self.setRowCount(len(self._events))
@@ -311,6 +318,7 @@ class EventTableWidget(QTableWidget):
             ]
             self._apply_column_layout()
         finally:
+            self.setUpdatesEnabled(updates)
             self._syncing = previous
 
     def _required_column_width(self, column: int) -> int:

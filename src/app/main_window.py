@@ -124,6 +124,7 @@ from app.processing.match_queue import (
 )
 from app.processing.processing_controller import LiveProcessingController
 from app.project_config import editable_config_path, load_editable_config, save_project_config
+from app.report.report_service import DEFAULT_REPORT_PROJECT_ROOT
 from app.ui.autosave_dialog import (
     AUTOSAVE_INTERVAL_MAX,
     AUTOSAVE_INTERVAL_MIN,
@@ -144,6 +145,7 @@ from app.ui.loading_overlay import (
 )
 from app.ui.mac_paths_dialog import MacPathsDialog
 from app.ui.match_queue_dialog import MatchQueueDialog
+from app.ui.report_dialog import ReportDialog
 from app.ui.resize_handle import VerticalResizeHandle
 from app.ui.responsive import (
     apply_app_stylesheet,
@@ -244,6 +246,7 @@ class MainWindow(QMainWindow):
         self._status_history_dialog: StatusHistoryDialog | None = None
         self._match_queue_dialog: MatchQueueDialog | None = None
         self._mac_paths_dialog: MacPathsDialog | None = None
+        self._report_dialog: ReportDialog | None = None
         self._last_integrity_report: IntegrityReport | None = None
         self._last_shot_import_result: ShotImportResult | None = None
         self._pending_table_update_event_id: int | None = None
@@ -261,6 +264,9 @@ class MainWindow(QMainWindow):
         self._project_loading_active = False
         self._project_loading_generation = 0
         self._loading_open_task_id: int | None = None
+        self._loading_events_task_id: int | None = None
+        self._loading_initial_csv_path: Path | None = None
+        self._loading_project_status_message: str | None = None
         self._loading_expected_video_path: Path | None = None
         self._loading_expected_detection_path: Path | None = None
         self._loading_formation_root: str | None = None
@@ -528,6 +534,12 @@ class MainWindow(QMainWindow):
             "Enter or browse the project folder path; fixed match-folder files are discovered "
             "automatically and missing files are reported as errors"
         )
+
+        self.report_action = QAction("Match Report...", self)
+        self.report_action.setToolTip(
+            "Open the match report window: choose any project folder, check required files, "
+            "and generate the xG, passing network, figures, LaTeX, and PDF report"
+        )
         if self.mac_mode:
             self.process_match_action.setEnabled(False)
             self.process_match_action.setVisible(False)
@@ -678,6 +690,7 @@ class MainWindow(QMainWindow):
             toolbar.addAction(self.mac_paths_action)
         else:
             toolbar.addAction(self.match_queue_action)
+        toolbar.addAction(self.report_action)
         spacer = QWidget(toolbar)
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(spacer)
@@ -711,6 +724,7 @@ class MainWindow(QMainWindow):
         project_menu.addAction(self.templates_action)
         project_menu.addAction(self.autosave_action)
         project_menu.addAction(self.config_action)
+        project_menu.addAction(self.report_action)
 
         edit_menu = menu_bar.addMenu("&Edit")
         edit_menu.addAction(self.new_event_action)
@@ -998,6 +1012,7 @@ class MainWindow(QMainWindow):
         self.status_history_action.triggered.connect(self.open_status_history_dialog)
         self.match_queue_action.triggered.connect(self.open_match_queue_dialog)
         self.mac_paths_action.triggered.connect(self.open_mac_paths_dialog)
+        self.report_action.triggered.connect(self.open_report_dialog)
         self.autosave_action.triggered.connect(self.open_autosave_dialog)
         self.editor_toggle_action.toggled.connect(self._on_editor_visibility_toggled)
         self.main_splitter.splitterMoved.connect(self._on_splitter_moved)
@@ -1293,6 +1308,10 @@ class MainWindow(QMainWindow):
     def config_dialog(self) -> ConfigDialog | None:
         return self._config_dialog
 
+    @property
+    def report_dialog(self) -> ReportDialog | None:
+        return self._report_dialog
+
     def _update_window_title(self) -> None:
         parts = [APP_TITLE]
         if self._event_service is not None:
@@ -1309,6 +1328,7 @@ class MainWindow(QMainWindow):
         self.projects_button.setEnabled(config_ok)
         self.templates_action.setEnabled(config_ok)
         self.config_action.setEnabled(has_project)
+        self.report_action.setEnabled(True)
         self.autosave_action.setEnabled(has_project)
         self.save_events_action.setEnabled(has_project)
         self.events_csv_button.setEnabled(has_project)
@@ -2009,7 +2029,6 @@ class MainWindow(QMainWindow):
         project_path: Path,
         name: str,
         raw_coordinates_path: str | Path | None,
-        initial_csv_path: str | Path | None = None,
         generation: int = 0,
     ) -> tuple[EventService, tuple[str, ...], int]:
         def report_progress(stage: str) -> None:
@@ -2024,20 +2043,33 @@ class MainWindow(QMainWindow):
             templates=self._templates,
             project_name=name,
             progress=report_progress,
+            load_events=False,
         )
-        if initial_csv_path:
-            csv_path = Path(initial_csv_path)
-            try:
-                service.import_csv(csv_path, profile_name="legacy", replace_existing=False)
-            except Exception as exc:
-                warnings.append(f"Could not import {csv_path.name}: {exc}")
         return service, tuple(warnings), generation
+
+    def _load_project_events_task(
+        self,
+        service: EventService,
+        generation: int,
+        initial_csv_path: Path | None,
+    ) -> tuple[EventService, int, tuple[str, ...]]:
+        warnings: list[str] = []
+        if initial_csv_path is not None:
+            try:
+                service.import_csv(initial_csv_path, profile_name="legacy", replace_existing=False)
+            except Exception as exc:
+                warnings.append(f"Could not import {initial_csv_path.name}: {exc}")
+        service.reload_events()
+        return service, generation, tuple(warnings)
 
     def _begin_project_loading(self, name: str) -> int:
         self._project_loading_generation += 1
         generation = self._project_loading_generation
         self._project_loading_active = True
         self._loading_open_task_id = None
+        self._loading_events_task_id = None
+        self._loading_initial_csv_path = None
+        self._loading_project_status_message = None
         self._loading_expected_video_path = None
         self._loading_expected_detection_path = None
         self._loading_formation_root = None
@@ -2051,6 +2083,8 @@ class MainWindow(QMainWindow):
     def _finish_project_loading(self) -> None:
         self._project_loading_active = False
         self._loading_open_task_id = None
+        self._loading_events_task_id = None
+        self._loading_initial_csv_path = None
         self._loading_expected_video_path = None
         self._loading_expected_detection_path = None
         self._loading_formation_root = None
@@ -2063,6 +2097,48 @@ class MainWindow(QMainWindow):
         if overlay.stage_status(key) is None:
             return
         overlay.set_stage(key, status, detail)
+        if key != "events" and status in {
+            LOADING_STAGE_DONE,
+            LOADING_STAGE_SKIPPED,
+            LOADING_STAGE_FAILED,
+        }:
+            self._maybe_start_project_events_load()
+
+    def _maybe_start_project_events_load(self) -> None:
+        if not self._project_loading_active:
+            return
+        overlay = self.video_canvas.loading_overlay
+        if overlay.stage_status("events") != LOADING_STAGE_PENDING:
+            return
+        if any(
+            stage.key != "events" and stage.status in {LOADING_STAGE_PENDING, LOADING_STAGE_ACTIVE}
+            for stage in overlay.stages
+        ):
+            return
+        service = self._event_service
+        if service is None:
+            self._set_loading_stage("events", LOADING_STAGE_FAILED, "No project")
+            self._maybe_finish_project_loading()
+            return
+        generation = self._project_loading_generation
+        initial_csv_path = self._loading_initial_csv_path
+        self._set_loading_stage("events", LOADING_STAGE_ACTIVE, "Loading events...")
+        task_id = self._submit_event_task(
+            "load_project_events",
+            partial(
+                self._load_project_events_task,
+                service,
+                generation,
+                initial_csv_path,
+            ),
+        )
+        if task_id is None:
+            self._set_loading_stage(
+                "events", LOADING_STAGE_FAILED, "Background event worker is not available."
+            )
+            self._maybe_finish_project_loading()
+            return
+        self._loading_events_task_id = task_id
 
     def _maybe_finish_project_loading(self) -> None:
         if not self._project_loading_active:
@@ -2080,11 +2156,8 @@ class MainWindow(QMainWindow):
         if not self._project_loading_active or generation != self._project_loading_generation:
             return
         overlay = self.video_canvas.loading_overlay
-        if stage == "events" and overlay.stage_status("events") == LOADING_STAGE_PENDING:
+        if stage == "history" and overlay.stage_status("history") == LOADING_STAGE_PENDING:
             self._set_loading_stage("database", LOADING_STAGE_DONE, "Ready")
-            self._set_loading_stage("events", LOADING_STAGE_ACTIVE, "Loading events...")
-        elif stage == "history" and overlay.stage_status("history") == LOADING_STAGE_PENDING:
-            self._set_loading_stage("events", LOADING_STAGE_DONE, "Loaded")
             self._set_loading_stage("history", LOADING_STAGE_ACTIVE, "Loading history...")
 
     def _finalize_project_loading_activation(self) -> None:
@@ -2097,6 +2170,7 @@ class MainWindow(QMainWindow):
             self._set_loading_stage("annotation", LOADING_STAGE_SKIPPED, "No annotation file")
         if overlay.stage_status("formation") == LOADING_STAGE_PENDING:
             self._set_loading_stage("formation", LOADING_STAGE_SKIPPED, "No formation")
+        self._maybe_start_project_events_load()
         self._maybe_finish_project_loading()
 
     def _default_project_name(self, project_path: Path, project_name: str | None) -> str:
@@ -2122,6 +2196,7 @@ class MainWindow(QMainWindow):
         project_path = Path(path)
         name = self._default_project_name(project_path, project_name)
         generation = self._begin_project_loading(name)
+        self._loading_initial_csv_path = Path(initial_csv_path) if initial_csv_path else None
         self.statusBar().showMessage(f"Opening project {name}...")
         task_id = self._submit_event_task(
             "open_project",
@@ -2130,7 +2205,6 @@ class MainWindow(QMainWindow):
                 project_path,
                 name,
                 raw_coordinates_path,
-                initial_csv_path,
                 generation,
             ),
         )
@@ -2154,6 +2228,7 @@ class MainWindow(QMainWindow):
         project_path = Path(path)
         name = self._default_project_name(project_path, project_name)
         generation = self._begin_project_loading(name)
+        self._loading_initial_csv_path = Path(initial_csv_path) if initial_csv_path else None
         self.statusBar().showMessage(f"Opening project {project_path.name}...")
         task_id = self._submit_event_task(
             "open_project",
@@ -2162,7 +2237,6 @@ class MainWindow(QMainWindow):
                 project_path,
                 name,
                 raw_coordinates_path,
-                initial_csv_path,
                 generation,
             ),
         )
@@ -2204,9 +2278,6 @@ class MainWindow(QMainWindow):
             self._loading_expected_detection_path = None
             self._loading_formation_root = None
             self._set_loading_stage("database", LOADING_STAGE_DONE, "Ready")
-            self._set_loading_stage(
-                "events", LOADING_STAGE_DONE, f"{service.event_count()} event(s)"
-            )
             self._set_loading_stage("history", LOADING_STAGE_DONE, "Loaded")
         self.event_editor.set_busy(False)
         self.event_table.set_display_order("collection")
@@ -2237,8 +2308,47 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(message, 15000)
         else:
             self.statusBar().showMessage(message, 8000)
+        self._loading_project_status_message = message
         if self._history_dialog is not None:
             self._refresh_history_dialog()
+
+    def _apply_loaded_project_events(
+        self,
+        service: EventService,
+        generation: int | None,
+        warnings: tuple[str, ...],
+        task_id: int,
+    ) -> None:
+        if warnings:
+            self._workspace_warnings = (*self._workspace_warnings, *warnings)
+        self.event_table.set_events(service.events)
+        self._refresh_formation_substitutions()
+        self._update_window_title()
+        loading_current = (
+            self._project_loading_active
+            and generation is not None
+            and generation == self._project_loading_generation
+            and task_id == self._loading_events_task_id
+        )
+        if loading_current:
+            self._loading_events_task_id = None
+            self._set_loading_stage(
+                "events", LOADING_STAGE_DONE, f"{service.event_count()} event(s)"
+            )
+            self._maybe_finish_project_loading()
+        if self._active_project_path is not None:
+            message = (
+                f"Project: {service.project.name} | {service.event_count()} event(s) | "
+                f"{self._active_project_path.name}"
+            )
+            if self._workspace_warnings:
+                message += " | Recovery notice: " + "; ".join(self._workspace_warnings)
+            if (
+                warnings
+                or self.statusBar().currentMessage() == self._loading_project_status_message
+            ):
+                self.statusBar().showMessage(message, 15000 if self._workspace_warnings else 8000)
+            self._loading_project_status_message = message
 
     def _apply_history_result(
         self,
@@ -2369,6 +2479,32 @@ class MainWindow(QMainWindow):
         if self._active_project_path is None:
             return ""
         return str(project_root_for(self._active_project_path))
+
+    def open_report_dialog(self) -> ReportDialog | None:
+        root_text = self._current_project_root_text()
+        dialog = self._report_dialog
+        if dialog is None:
+            dialog = ReportDialog(root_text or None, self)
+            dialog.finished.connect(self._on_report_dialog_finished)
+            dialog.reportFinished.connect(self._on_report_finished)
+            self._report_dialog = dialog
+        elif root_text and dialog.project_root in (None, DEFAULT_REPORT_PROJECT_ROOT):
+            dialog.set_project_root(root_text)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    @Slot()
+    def _on_report_dialog_finished(self) -> None:
+        dialog = self._report_dialog
+        self._report_dialog = None
+        if dialog is not None:
+            dialog.deleteLater()
+
+    @Slot(bool, str)
+    def _on_report_finished(self, ok: bool, message: str) -> None:
+        self.statusBar().showMessage(message, 10000 if ok else 15000)
 
     def open_mac_paths_dialog(self) -> MacPathsDialog | None:
         if not self.mac_mode:
@@ -3229,6 +3365,19 @@ class MainWindow(QMainWindow):
                     loading_generation=generation,
                 )
                 return
+        if kind == "load_project_events" and isinstance(result, tuple) and len(result) == 3:
+            service, generation, warnings = result
+            if not isinstance(service, EventService) or self._event_service is not service:
+                return
+            self._apply_loaded_project_events(
+                service,
+                generation
+                if isinstance(generation, int) and not isinstance(generation, bool)
+                else None,
+                warnings if isinstance(warnings, tuple) else (),
+                _task_id,
+            )
+            return
         if kind in {"undo", "redo", "recover_event"}:
             if isinstance(result, HistoryActionResult):
                 service = self._event_service
@@ -3493,6 +3642,14 @@ class MainWindow(QMainWindow):
                 if stage.status == LOADING_STAGE_PENDING:
                     self._set_loading_stage(stage.key, LOADING_STAGE_SKIPPED, "Cancelled")
             self._finish_project_loading()
+        elif (
+            kind == "load_project_events"
+            and self._project_loading_active
+            and _task_id == self._loading_events_task_id
+        ):
+            self._loading_events_task_id = None
+            self._set_loading_stage("events", LOADING_STAGE_FAILED, message)
+            self._maybe_finish_project_loading()
         if kind in {
             "create_event",
             "update_event",
@@ -3545,6 +3702,7 @@ class MainWindow(QMainWindow):
                 self._maybe_finish_project_loading()
         prefixes = {
             "open_project": "Project open failed",
+            "load_project_events": "Loading events failed",
             "create_event": "Save failed",
             "update_event": "Save failed",
             "update_event_table": "Update failed",
@@ -4772,6 +4930,9 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
+            if event.key() == Qt.Key.Key_Escape and self._handle_escape_key(event, watched):
+                return True
         if event.type() != QEvent.Type.KeyPress or self._metadata is None:
             return super().eventFilter(watched, event)
         if not isinstance(event, QKeyEvent):
@@ -4806,6 +4967,31 @@ class MainWindow(QMainWindow):
                 self._sync_editor_to_video_context()
             return True
         return super().eventFilter(watched, event)
+
+    def _handle_escape_key(self, event: QKeyEvent, watched: QObject) -> bool:
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if modifiers != Qt.KeyboardModifier.NoModifier:
+            return False
+        if self._closing or not self.isVisible():
+            return False
+        if QApplication.activePopupWidget() is not None:
+            return False
+        active = QApplication.activeWindow()
+        if active is not None and active is not self:
+            return False
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QWidget):
+            if focus.window() is not self:
+                return False
+        elif not (isinstance(watched, QWidget) and watched.window() is self):
+            return False
+        if self.event_table.state() == QAbstractItemView.State.EditingState:
+            return False
+        if self.event_editor.is_busy():
+            return False
+        if self.event_table.selected_event_id() is None and self.event_editor.mode != "edit":
+            return False
+        return self.event_editor.clear_draft("Selection cleared — new event form.")
 
     def _playback_shortcut_allowed(self, watched: QObject) -> bool:
         if self._closing or not self.isVisible():

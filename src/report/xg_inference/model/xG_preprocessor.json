@@ -1,0 +1,287 @@
+{
+  "version": 4,
+  "model_file": "xG_xgb.json",
+  "trained_at": "2026-11-25 16:12:54 UTC",
+  "target": "shot_outcome (1 = Goal)",
+  "pitch": {
+    "name": "105x68",
+    "length": 105.0,
+    "width": 68.0,
+    "units": "metres",
+    "goal_center": [
+      105.0,
+      34.0
+    ],
+    "goal_posts": [
+      [
+        105.0,
+        30.34
+      ],
+      [
+        105.0,
+        37.66
+      ]
+    ],
+    "goal_width": 7.32
+  },
+  "numeric": [
+    {
+      "name": "shot_distance",
+      "mean": 16.31431360271233,
+      "scale": 7.389785007118215
+    },
+    {
+      "name": "shot_angle",
+      "mean": 27.058281195075754,
+      "scale": 16.21834003609532
+    },
+    {
+      "name": "nearest_opponent_distance",
+      "mean": 2.242372898672135,
+      "scale": 1.4222916965552428
+    },
+    {
+      "name": "goalkeeper_distance",
+      "mean": 13.955947880491928,
+      "scale": 9.699927035483173
+    },
+    {
+      "name": "goalkeeper_center_angle",
+      "mean": 35.892376858709675,
+      "scale": 22.001351380605353
+    },
+    {
+      "name": "goalkeeper_side_angle",
+      "mean": 110.49196555833733,
+      "scale": 34.065935855974764
+    },
+    {
+      "name": "in_block_opponent",
+      "mean": 1.8467050843132669,
+      "scale": 1.189972858593585
+    },
+    {
+      "name": "opponent_in_2meter",
+      "mean": 0.6587067004061496,
+      "scale": 0.7527388843157573
+    }
+  ],
+  "categorical": [
+    {
+      "name": "shot_body_part",
+      "categories": [
+        "Head",
+        "Left Foot",
+        "Other",
+        "Right Foot"
+      ]
+    },
+    {
+      "name": "play_pattern",
+      "categories": [
+        "From Corner",
+        "From Counter",
+        "From Free Kick",
+        "From Goal Kick",
+        "From Keeper",
+        "From Kick Off",
+        "From Throw In",
+        "Other",
+        "Regular Play"
+      ]
+    },
+    {
+      "name": "shot_technique",
+      "categories": [
+        "Backheel",
+        "Diving Header",
+        "Half Volley",
+        "Lob",
+        "Normal",
+        "Overhead Kick",
+        "Volley"
+      ]
+    }
+  ],
+  "boolean": [
+    "under_pressure",
+    "shot_first_time"
+  ],
+  "feature_order": [
+    "shot_distance",
+    "shot_angle",
+    "nearest_opponent_distance",
+    "goalkeeper_distance",
+    "goalkeeper_center_angle",
+    "goalkeeper_side_angle",
+    "in_block_opponent",
+    "opponent_in_2meter",
+    "shot_body_part_Head",
+    "shot_body_part_Left Foot",
+    "shot_body_part_Other",
+    "shot_body_part_Right Foot",
+    "play_pattern_From Corner",
+    "play_pattern_From Counter",
+    "play_pattern_From Free Kick",
+    "play_pattern_From Goal Kick",
+    "play_pattern_From Keeper",
+    "play_pattern_From Kick Off",
+    "play_pattern_From Throw In",
+    "play_pattern_Other",
+    "play_pattern_Regular Play",
+    "shot_technique_Backheel",
+    "shot_technique_Diving Header",
+    "shot_technique_Half Volley",
+    "shot_technique_Lob",
+    "shot_technique_Normal",
+    "shot_technique_Overhead Kick",
+    "shot_technique_Volley",
+    "under_pressure",
+    "shot_first_time"
+  ],
+  "calibration": {
+    "type": "none"
+  },
+  "situations": {
+    "enabled": true,
+    "rules": {
+      "open_goal": {
+        "floor": 0.7,
+        "require_no_goalkeeper": true,
+        "max_distance": 6.0,
+        "max_in_block": 0,
+        "max_opponent_in_2meter": 0
+      },
+      "tap_in": {
+        "floor": 0.7,
+        "max_distance": 4.0,
+        "min_angle": 30.0,
+        "max_in_block": 1,
+        "max_opponent_in_2meter": 0
+      },
+      "tight_angle": {
+        "floor": 0.05,
+        "max_angle": 10.0,
+        "max_distance": 35.0
+      },
+      "contested": {
+        "floor": 0.05
+      },
+      "long_range": {
+        "floor": 0.01,
+        "min_distance": 27.432
+      }
+    }
+  },
+  "metrics": {
+    "test": {
+      "auc": 0.8222424875430446,
+      "log_loss": 0.2585335075855255,
+      "brier": 0.0743739902973175,
+      "accuracy": 0.9048226588415412
+    },
+    "test_uncalibrated": {
+      "auc": 0.8222424875430446,
+      "log_loss": 0.2585335075855255,
+      "brier": 0.0743739902973175,
+      "accuracy": 0.9048226588415412
+    },
+    "out_of_fold": {
+      "log_loss_raw": 0.25936126708984375,
+      "log_loss_calibrated": 0.25936055183410645
+    }
+  },
+  "training": {
+    "params": {
+      "n_estimators": 300,
+      "learning_rate": 0.03033,
+      "max_depth": 4,
+      "min_child_weight": 3,
+      "subsample": 0.85,
+      "colsample_bytree": 0.85,
+      "gamma": 0.2,
+      "reg_alpha": 0.1,
+      "reg_lambda": 3.0
+    },
+    "calibration": {
+      "type": "none"
+    },
+    "search": [
+      {
+        "n_estimators": 300,
+        "learning_rate": 0.03033,
+        "max_depth": 4,
+        "min_child_weight": 3,
+        "subsample": 0.85,
+        "colsample_bytree": 0.85,
+        "gamma": 0.2,
+        "reg_alpha": 0.1,
+        "reg_lambda": 3.0,
+        "cv_log_loss": 0.25971346100171405
+      },
+      {
+        "n_estimators": 450,
+        "learning_rate": 0.025,
+        "max_depth": 3,
+        "min_child_weight": 5,
+        "subsample": 0.85,
+        "colsample_bytree": 0.85,
+        "gamma": 0.2,
+        "reg_alpha": 0.1,
+        "reg_lambda": 3.0,
+        "cv_log_loss": 0.25998520851135254
+      },
+      {
+        "n_estimators": 300,
+        "learning_rate": 0.03,
+        "max_depth": 5,
+        "min_child_weight": 5,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "gamma": 0.1,
+        "reg_alpha": 0.1,
+        "reg_lambda": 2.0,
+        "cv_log_loss": 0.26042123635609943
+      },
+      {
+        "n_estimators": 500,
+        "learning_rate": 0.02,
+        "max_depth": 4,
+        "min_child_weight": 5,
+        "subsample": 0.9,
+        "colsample_bytree": 0.9,
+        "gamma": 0.3,
+        "reg_alpha": 0.5,
+        "reg_lambda": 5.0,
+        "cv_log_loss": 0.2599245111147563
+      }
+    ],
+    "oof_log_loss_raw": 0.25936126708984375,
+    "oof_log_loss_calibrated": 0.25936055183410645,
+    "n_train": 47027,
+    "n_test": 11757,
+    "test_size": 0.2,
+    "random_state": 42,
+    "pitch": {
+      "name": "105x68",
+      "length": 105.0,
+      "width": 68.0,
+      "units": "metres",
+      "goal_center": [
+        105.0,
+        34.0
+      ],
+      "goal_posts": [
+        [
+          105.0,
+          30.34
+        ],
+        [
+          105.0,
+          37.66
+        ]
+      ],
+      "goal_width": 7.32
+    }
+  }
+}

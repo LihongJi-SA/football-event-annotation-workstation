@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -197,6 +198,7 @@ def _run_command(command: list[str], timeout: float) -> str:
     return completed.stdout or ""
 
 
+@lru_cache(maxsize=1)
 def _nvidia_smi_executable() -> str:
     found = shutil.which("nvidia-smi")
     if found:

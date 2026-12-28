@@ -32,11 +32,11 @@ _LOADING_STAGE_STATUSES = {
 
 PROJECT_LOADING_STAGES: tuple[tuple[str, str], ...] = (
     ("database", "Project database"),
-    ("events", "Events"),
     ("history", "Event history"),
     ("video", "Video"),
     ("annotation", "Annotation file"),
     ("formation", "Formation"),
+    ("events", "Events"),
 )
 
 _DEFAULT_DETAILS = {

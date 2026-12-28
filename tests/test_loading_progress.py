@@ -86,6 +86,16 @@ def test_event_service_open_reports_progress_stages(tmp_path: Path) -> None:
     service = EventService.open(tmp_path / "progress.sqlite", progress=stages.append)
     assert service.project.name == "Untitled project"
     assert stages == ["events", "history"]
+    deferred_stages: list[str] = []
+    deferred = EventService.open(
+        tmp_path / "deferred.sqlite",
+        progress=deferred_stages.append,
+        load_events=False,
+    )
+    assert deferred.project.name == "Untitled project"
+    assert deferred_stages == ["history"]
+    assert deferred.event_count() == 0
+    assert deferred.reload_events() == ()
 
 
 def test_loading_stage_reported_from_worker_thread_updates_overlay(
@@ -103,11 +113,9 @@ def test_loading_stage_reported_from_worker_thread_updates_overlay(
         )
         worker.start()
         worker.join(2)
-        qtbot.waitUntil(
-            lambda: overlay.stage_status("events") == LOADING_STAGE_ACTIVE,
-            timeout=3000,
-        )
-        assert overlay.stage_status("database") == LOADING_STAGE_DONE
+        QApplication.processEvents()
+        assert overlay.stage_status("database") == LOADING_STAGE_ACTIVE
+        assert overlay.stage_status("events") == LOADING_STAGE_PENDING
         history_worker = threading.Thread(
             target=lambda: window.loadingStageReported.emit(generation, "history")
         )
@@ -117,14 +125,16 @@ def test_loading_stage_reported_from_worker_thread_updates_overlay(
             lambda: overlay.stage_status("history") == LOADING_STAGE_ACTIVE,
             timeout=3000,
         )
-        assert overlay.stage_status("events") == LOADING_STAGE_DONE
+        assert overlay.stage_status("database") == LOADING_STAGE_DONE
+        assert overlay.stage_status("events") == LOADING_STAGE_PENDING
         stale_worker = threading.Thread(
-            target=lambda: window.loadingStageReported.emit(generation - 1, "events")
+            target=lambda: window.loadingStageReported.emit(generation - 1, "history")
         )
         stale_worker.start()
         stale_worker.join(2)
         QApplication.processEvents()
         assert overlay.stage_status("history") == LOADING_STAGE_ACTIVE
+        assert overlay.stage_status("events") == LOADING_STAGE_PENDING
         window._finish_project_loading()
         assert overlay.active is False
     finally:
@@ -181,7 +191,7 @@ def test_project_open_overlay_shows_stages_until_video_annotation_and_formation_
             lambda: (
                 window.event_service is not None
                 and overlay.stage_status("database") == LOADING_STAGE_DONE
-                and overlay.stage_status("events") == LOADING_STAGE_DONE
+                and overlay.stage_status("events") == LOADING_STAGE_PENDING
                 and overlay.stage_status("history") == LOADING_STAGE_DONE
                 and overlay.stage_status("video") == LOADING_STAGE_DONE
                 and overlay.stage_status("annotation") == LOADING_STAGE_ACTIVE
@@ -197,6 +207,7 @@ def test_project_open_overlay_shows_stages_until_video_annotation_and_formation_
         release_detection.set()
         qtbot.waitUntil(lambda: not overlay.active, timeout=5000)
         assert overlay.stage_status("annotation") == LOADING_STAGE_DONE
+        assert overlay.stage_status("events") == LOADING_STAGE_DONE
         assert overlay.isHidden() is True
         assert window.detection_dataset is not None
     finally:
@@ -261,6 +272,7 @@ def test_project_open_overlay_hides_when_raw_annotation_loads_before_stabilizati
         assert overlay.stage_status("annotation") == LOADING_STAGE_DONE
         assert "stabiliz" in (overlay.stage_detail("annotation") or "").lower()
         assert overlay.stage_status("formation") == LOADING_STAGE_DONE
+        assert overlay.stage_status("events") == LOADING_STAGE_DONE
         assert overlay.isHidden() is True
         assert window._loading_expected_detection_path is None
         assert window.detection_dataset is not None
@@ -363,6 +375,7 @@ def test_project_open_video_failure_marks_video_failed_and_hides_overlay(
         assert overlay.stage_status("video") == LOADING_STAGE_FAILED
         assert overlay.stage_detail("video")
         assert overlay.stage_status("annotation") == LOADING_STAGE_SKIPPED
+        assert overlay.stage_status("events") == LOADING_STAGE_DONE
         assert overlay.isHidden() is True
     finally:
         window.close()

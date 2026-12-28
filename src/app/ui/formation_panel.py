@@ -102,6 +102,8 @@ class FormationCard(QFrame):
         self._selected = False
         self._source_pixmap: QPixmap | None = None
         self._scaled_pixmap: QPixmap | None = None
+        self._source_cropped: QPixmap | None = None
+        self._scaled_target: QSize | None = None
         self._source_crop = (0, 0, 0, 0)
         self._player_points: list[tuple[str, float, float]] = []
         self.setObjectName("formationCard")
@@ -157,6 +159,8 @@ class FormationCard(QFrame):
     def set_placeholder(self, text: str) -> None:
         self._source_pixmap = None
         self._scaled_pixmap = None
+        self._source_cropped = None
+        self._scaled_target = None
         self._source_crop = (0, 0, 0, 0)
         self._clear_player_points()
         self.image_label.setPixmap(QPixmap())
@@ -192,6 +196,8 @@ class FormationCard(QFrame):
             self.set_empty(team.title, team.message)
             return
         self._source_pixmap = QPixmap.fromImage(team.image)
+        self._source_cropped = None
+        self._scaled_target = None
         self._set_player_points(team)
         self.image_label.setText("")
         self._rescale()
@@ -199,29 +205,35 @@ class FormationCard(QFrame):
     def _rescale(self) -> None:
         if self._source_pixmap is None or self._source_pixmap.isNull():
             self._scaled_pixmap = None
+            self._source_cropped = None
+            self._scaled_target = None
             self._source_crop = (0, 0, 0, 0)
             return
         target = self.image_label.size()
         if target.width() <= 2 or target.height() <= 2:
             target = QSize(FORMATION_CARD_MIN_HEIGHT * 2 // 3, FORMATION_CARD_MIN_HEIGHT - 8)
-        source_width = self._source_pixmap.width()
-        source_height = self._source_pixmap.height()
-        crop = FORMATION_SOURCE_CROPS.get(self.source)
-        if (
-            crop is None
-            or source_width != FORMATION_IMAGE_WIDTH
-            or source_height != FORMATION_IMAGE_HEIGHT
-        ):
-            crop = (0, 0, source_width, source_height)
-        self._source_crop = crop
-        crop_x, crop_y, crop_width, crop_height = crop
-        cropped = self._source_pixmap.copy(crop_x, crop_y, crop_width, crop_height)
-        scaled = cropped.scaled(
+        if self._scaled_pixmap is not None and self._scaled_target == target:
+            return
+        if self._source_cropped is None:
+            source_width = self._source_pixmap.width()
+            source_height = self._source_pixmap.height()
+            crop = FORMATION_SOURCE_CROPS.get(self.source)
+            if (
+                crop is None
+                or source_width != FORMATION_IMAGE_WIDTH
+                or source_height != FORMATION_IMAGE_HEIGHT
+            ):
+                crop = (0, 0, source_width, source_height)
+            self._source_crop = crop
+            crop_x, crop_y, crop_width, crop_height = crop
+            self._source_cropped = self._source_pixmap.copy(crop_x, crop_y, crop_width, crop_height)
+        scaled = self._source_cropped.scaled(
             target,
             Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
         self._scaled_pixmap = scaled
+        self._scaled_target = QSize(target)
         self.image_label.setPixmap(scaled)
 
     def resizeEvent(self, event) -> None:

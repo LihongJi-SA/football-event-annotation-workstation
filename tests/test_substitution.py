@@ -362,7 +362,7 @@ def test_apply_substitution_swaps_replaces_numbers_preserving_roles_and_order() 
     assert empty == {} and changed is False
 
 
-def test_display_with_substitutions_rerenders_active_swaps_only(
+def test_display_with_substitutions_rerenders_swapped_teams(
     qapp, tmp_path: Path, monkeypatch
 ) -> None:
     project_root = tmp_path / "project"
@@ -468,6 +468,7 @@ def test_main_window_formation_applies_substitution_number_swaps(qtbot, tmp_path
     project_root = tmp_path / "match"
     write_config(project_root / "data" / "config.json", CONFIG)
     write_png(project_root / "output" / "report" / "figs" / "formation_team1.png", "#123456")
+    write_png(project_root / "output" / "report" / "figs" / "formation_team2.png", "#654321")
     db_path = project_root / "match.sqlite"
     service = EventService.open(db_path, project_name="Match")
     service.create_event(
@@ -491,13 +492,17 @@ def test_main_window_formation_applies_substitution_number_swaps(qtbot, tmp_path
             lambda: (
                 window.formation_panel.display is not None
                 and window.formation_panel.team1_card.source == "png"
+                and window.formation_panel.team2_card.source == "png"
             ),
         )
         panel = window.formation_panel
         first, second = panel.cards
+        second_base_roles = panel.display.teams[1].roles
         assert first.source == "png"
         assert first.image_path is not None
         assert first.message == ""
+        assert second.source == "png"
+        assert second.image_path is not None
         assert second.message == ""
         assert "Substitutions:" not in panel.toolTip()
 
@@ -507,6 +512,11 @@ def test_main_window_formation_applies_substitution_number_swaps(qtbot, tmp_path
         assert first.source == "rendered"
         assert first.image_path is None
         assert first.message == "Substitutions: 66 → 88"
+        assert second.source == "rendered"
+        assert second.image_path is None
+        assert second.message == ""
+        assert panel.display.teams[1].roles == second_base_roles
+        assert panel.display.teams[1].effective_roles == second_base_roles
         assert "Alpha: Substitutions: 66 → 88" in panel.toolTip()
         assert panel.display.teams[0].language == 2
         assert panel.display.teams[0].effective_roles == (
@@ -524,10 +534,46 @@ def test_main_window_formation_applies_substitution_number_swaps(qtbot, tmp_path
         QApplication.processEvents()
         assert first.source == "png"
         assert first.message == ""
+        assert second.source == "png"
         assert second.message == ""
     finally:
         window.close()
         QApplication.processEvents()
+
+
+def test_display_with_substitutions_renders_all_teams_when_one_team_swaps(
+    qapp, tmp_path: Path, monkeypatch
+) -> None:
+    project_root = tmp_path / "project"
+    write_config(project_root / "data" / "config.json", CONFIG)
+    write_png(project_root / "output" / "report" / "figs" / "formation_team1.png", "#123456")
+    write_png(project_root / "output" / "report" / "figs" / "formation_team2.png", "#654321")
+    base = load_formation_display(project_root)
+    assert [team.source for team in base.teams] == ["png", "png"]
+    base_second = base.teams[1]
+    rendered_calls: list[tuple[str, dict[str, str], int]] = []
+    original_render = render_formation_image
+
+    def recording_render(team_id, title, roles, language=1):
+        rendered_calls.append((team_id, dict(roles), language))
+        return original_render(team_id, title, roles, language=language)
+
+    monkeypatch.setattr("app.formation.render_formation_image", recording_render)
+    events = [sub_event(time_ms=1000, team=1, player_out=66, player_in=88, event_id=1)]
+    updated = display_with_substitutions(base, events, 1, 1000)
+    first, second = updated.teams
+    assert first.source == "rendered"
+    assert first.message == "Substitutions: 66 → 88"
+    assert second.source == "rendered"
+    assert second.image_path is None
+    assert second.message == ""
+    assert second.roles == base_second.roles
+    assert second.effective_roles == base_second.roles
+    assert second.language == 2
+    assert rendered_calls == [
+        ("1", {"30": "GK", "28": "LCB", "99": "RCB", "88": "ST"}, 2),
+        ("2", {"1": "GK", "79": "ST"}, 2),
+    ]
 
 
 def test_display_with_substitutions_uses_config_starters_without_writing_config(

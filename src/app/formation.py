@@ -689,18 +689,27 @@ def display_with_substitutions(
     active_swaps = substitution_swaps(events, half, match_time_ms)
     if not active_swaps:
         return display
-    teams: list[FormationTeamDisplay] = []
-    replaced = False
+    updates: list[tuple[FormationTeamDisplay, dict[str, str] | None, list[tuple[str, str]]]] = []
+    applied = False
     for team in display.teams:
         base_roles = dict(team.roles)
         if not base_roles:
-            teams.append(team)
+            updates.append((team, None, []))
             continue
         team_swaps = active_swaps.get(team.team_id, [])
-        updated_roles, _changed = apply_substitution_swaps(base_roles, team_swaps)
-        if updated_roles == base_roles:
+        updated_roles, changed = apply_substitution_swaps(base_roles, team_swaps)
+        if changed:
+            applied = True
+        updates.append((team, updated_roles, team_swaps))
+    if not applied:
+        return display
+    teams: list[FormationTeamDisplay] = []
+    for team, updated_roles, team_swaps in updates:
+        if updated_roles is None:
             teams.append(team)
             continue
+        base_roles = dict(team.roles)
+        changed = updated_roles != base_roles
         rendered = render_formation_image(
             team.team_id,
             team.title,
@@ -708,7 +717,7 @@ def display_with_substitutions(
             language=team.language,
         )
         message = ""
-        if team_swaps:
+        if changed and team_swaps:
             swaps_text = ", ".join(f"{old} → {new}" for old, new in team_swaps)
             message = f"Substitutions: {swaps_text}"
         teams.append(
@@ -724,9 +733,6 @@ def display_with_substitutions(
                 language=team.language,
             )
         )
-        replaced = True
-    if not replaced:
-        return display
     first, second = teams
     return FormationDisplay(
         project_root=display.project_root,

@@ -19,6 +19,9 @@ def merge_player_tracks(df, team_mapping, fps, debug: bool = False):
 
     player_video_cols = [x for x in cols if "Player" in x and "video" in x]
     goalkeeper_video_cols = [x for x in cols if "Goalkeeper" in x and "video" in x]
+    valid_bounds = {
+        col: (df[col].first_valid_index(), df[col].last_valid_index()) for col in cols
+    }
 
     to_merge = []
 
@@ -31,13 +34,11 @@ def merge_player_tracks(df, team_mapping, fps, debug: bool = False):
             print("(Should not see this): Error in column name:", col)
             continue
 
-        last_valid_index_col = df[col].last_valid_index()
-        first_valid_index_col = df[col].first_valid_index()
+        first_valid_index_col, last_valid_index_col = valid_bounds[col]
         for candidate in candidate_cols:
             if col == candidate:
                 continue
-            first_valid_index_candidate = df[candidate].first_valid_index()
-            last_valid_index_candidate = df[candidate].last_valid_index()
+            first_valid_index_candidate, last_valid_index_candidate = valid_bounds[candidate]
 
             if (
                 last_valid_index_col is not None

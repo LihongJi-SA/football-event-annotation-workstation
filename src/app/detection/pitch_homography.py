@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -170,6 +171,34 @@ def _apply_homography(matrix: np.ndarray, x: float, y: float) -> Point2D | None:
     return (projected_x, projected_y)
 
 
+def _apply_homography_checked(
+    matrix: np.ndarray, x: float, y: float, front_sign: int
+) -> Point2D | None:
+    x = float(x)
+    y = float(y)
+    if not math.isfinite(x) or not math.isfinite(y):
+        return None
+    denominator = _conditioned_denominator(matrix, x, y)
+    if denominator is None or denominator * front_sign <= 0.0:
+        return None
+    projected_x = float(matrix[0, 0] * x + matrix[0, 1] * y + matrix[0, 2]) / denominator
+    projected_y = float(matrix[1, 0] * x + matrix[1, 1] * y + matrix[1, 2]) / denominator
+    if not math.isfinite(projected_x) or not math.isfinite(projected_y):
+        return None
+    return (projected_x, projected_y)
+
+
+@lru_cache(maxsize=16)
+def _circle_points(
+    center_x: float, center_y: float, radius: float, samples: int
+) -> tuple[Point2D, ...]:
+    points: list[Point2D] = []
+    for index in range(samples):
+        angle = 2.0 * math.pi * index / samples
+        points.append((center_x + radius * math.cos(angle), center_y + radius * math.sin(angle)))
+    return tuple(points)
+
+
 def keypoint_image_points(keypoints: Any) -> list[tuple[str, float, float]]:
     if not isinstance(keypoints, Mapping):
         return []
@@ -189,12 +218,18 @@ def keypoint_image_points(keypoints: Any) -> list[tuple[str, float, float]]:
     return points
 
 
-def _keypoint_correspondences(keypoints: Any) -> list[tuple[float, float, float, float]]:
+def _correspondences_from_points(
+    points: Sequence[tuple[str, float, float]],
+) -> list[tuple[float, float, float, float]]:
     pairs: list[tuple[float, float, float, float]] = []
-    for label, image_x, image_y in keypoint_image_points(keypoints):
+    for label, image_x, image_y in points:
         pitch_point = KEYPOINT_PITCH_POINTS[label]
         pairs.append((image_x, image_y, pitch_point[0], pitch_point[1]))
     return pairs
+
+
+def _keypoint_correspondences(keypoints: Any) -> list[tuple[float, float, float, float]]:
+    return _correspondences_from_points(keypoint_image_points(keypoints))
 
 
 def _normalize_points(points: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -244,7 +279,7 @@ def _fit_homography(pairs: Sequence[tuple[float, float, float, float]]) -> np.nd
     design[1::2, 7] = y * v
     design[1::2, 8] = y
     try:
-        _, singular_values, vt = np.linalg.svd(design, full_matrices=True)
+        _, singular_values, vt = np.linalg.svd(design, full_matrices=(2 * count < 9))
     except np.linalg.LinAlgError:
         return None
     if len(singular_values) < 2 or singular_values[-2] <= singular_values[0] * 1e-12:
@@ -294,10 +329,7 @@ def _pitch_corners_front(
         (-margin_x, PITCH_HEIGHT_M + margin_y),
     )
     for pitch_x, pitch_y in corners:
-        denominator = _conditioned_denominator(pitch_to_image, pitch_x, pitch_y)
-        if denominator is None or denominator * front_sign <= 0.0:
-            return False
-        projected = _apply_homography(pitch_to_image, pitch_x, pitch_y)
+        projected = _apply_homography_checked(pitch_to_image, pitch_x, pitch_y, front_sign)
         if projected is None:
             return False
         if max(abs(projected[0]), abs(projected[1])) > _MAX_PROJECTED_COORDINATE:
@@ -338,7 +370,12 @@ def _fit_robust_homography(
 
 
 def pitch_homography_from_keypoints(keypoints: Any) -> PitchHomography | None:
-    pairs = _keypoint_correspondences(keypoints)
+    return _pitch_homography_from_pairs(_keypoint_correspondences(keypoints))
+
+
+def _pitch_homography_from_pairs(
+    pairs: Sequence[tuple[float, float, float, float]],
+) -> PitchHomography | None:
     if len(pairs) < 4:
         return None
     fitted = _fit_robust_homography(pairs)
@@ -433,15 +470,11 @@ def _project_pitch_segment(
     start_x, start_y = start
     end_x, end_y = end
     front_sign = homography.front_sign
-    start_conditioned = _conditioned_denominator(matrix, start_x, start_y)
-    end_conditioned = _conditioned_denominator(matrix, end_x, end_y)
-    start_front = start_conditioned is not None and start_conditioned * front_sign > 0.0
-    end_front = end_conditioned is not None and end_conditioned * front_sign > 0.0
-    if not start_front or not end_front:
+    projected_start = _apply_homography_checked(matrix, start_x, start_y, front_sign)
+    if projected_start is None:
         return None
-    projected_start = homography.pitch_to_image_point(start_x, start_y)
-    projected_end = homography.pitch_to_image_point(end_x, end_y)
-    if projected_start is None or projected_end is None:
+    projected_end = _apply_homography_checked(matrix, end_x, end_y, front_sign)
+    if projected_end is None:
         return None
     return _clip_segment(
         projected_start[0],
@@ -513,14 +546,9 @@ def project_pitch_circle(
     ):
         return ()
     projected: list[Point2D] = []
-    for index in range(samples):
-        angle = 2.0 * math.pi * index / samples
-        pitch_x = center_x + radius * math.cos(angle)
-        pitch_y = center_y + radius * math.sin(angle)
-        denominator = _conditioned_denominator(matrix, pitch_x, pitch_y)
-        if denominator is None or denominator * homography.front_sign <= 0.0:
-            return ()
-        point = homography.pitch_to_image_point(pitch_x, pitch_y)
+    front_sign = homography.front_sign
+    for pitch_x, pitch_y in _circle_points(center_x, center_y, radius, samples):
+        point = _apply_homography_checked(matrix, pitch_x, pitch_y, front_sign)
         if point is None:
             return ()
         projected.append(point)

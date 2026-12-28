@@ -397,20 +397,22 @@ def load_reference_detections(
                     continue
 
                 confidence: float | None = None
-                if "Confidence" in entry and entry.get("Confidence") is not None:
-                    confidence = _finite_number(entry.get("Confidence"))
+                raw_confidence = entry.get("Confidence")
+                if raw_confidence is None:
+                    invalid_confidence += 1
+                else:
+                    confidence = _finite_number(raw_confidence)
                     if confidence is None:
                         invalid_confidence += 1
-                elif entry.get("Confidence") is None:
-                    invalid_confidence += 1
 
                 pitch, pitch_invalid = _parse_pitch(entry.get("Transformed_Coordinates"))
                 if pitch_invalid:
                     invalid_pitch += 1
 
                 bottom: tuple[float, float] | None = None
-                if "Image_Bottom_center" in entry and entry.get("Image_Bottom_center") is not None:
-                    bottom = _parse_pair(entry.get("Image_Bottom_center"))
+                raw_bottom = entry.get("Image_Bottom_center")
+                if raw_bottom is not None:
+                    bottom = _parse_pair(raw_bottom)
                     if bottom is None:
                         invalid_bottom += 1
 
@@ -441,11 +443,11 @@ def load_reference_detections(
                         )
                 if pitch is None:
                     uncalibrated += 1
+                per_kind[kind] += 1
 
         n = len(kinds)
         total_detections += n
-        for kind in kinds:
-            per_kind[kind] = per_kind.get(kind, 0) + 1
+        raw_keypoints = frame_obj.get("Keypoints")
 
         parsed[sample_index] = {
             "time_text": time_text,
@@ -456,8 +458,8 @@ def load_reference_detections(
             "raw_pitch": np.asarray(pitches, dtype=np.float64).reshape(n, 2),
             "bottom_centers": np.asarray(bottoms, dtype=np.float64).reshape(n, 2),
             "bottom_points": bottom_points,
-            "keypoints": frame_obj.get("Keypoints"),
-            "keypoint_points": tuple(keypoint_image_points(frame_obj.get("Keypoints"))),
+            "keypoints": raw_keypoints,
+            "keypoint_points": tuple(keypoint_image_points(raw_keypoints)),
             "probes": probes,
             "player_pairs": player_pairs,
         }
@@ -574,6 +576,7 @@ def load_reference_detections(
             keypoints=frame["keypoints"],
             probes=frame["probes"],
             player_pairs=frame["player_pairs"],
+            keypoint_points=frame["keypoint_points"],
         )
     homographies.update(stabilizer.backfilled())
 

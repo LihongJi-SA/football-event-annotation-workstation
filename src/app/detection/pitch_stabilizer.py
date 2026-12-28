@@ -176,13 +176,18 @@ def _valid_geometry(
     H: np.ndarray | None,
     image_points: Any,
     probes: Sequence[tuple[float, float]] | None = None,
+    *,
+    inverse: np.ndarray | None = None,
 ) -> bool:
     if H is None or not np.isfinite(H).all():
         return False
-    try:
-        P = np.linalg.inv(H)
-    except np.linalg.LinAlgError:
-        return False
+    if inverse is None:
+        try:
+            P = np.linalg.inv(H)
+        except np.linalg.LinAlgError:
+            return False
+    else:
+        P = inverse
     if not np.isfinite(P).all() or float(np.max(np.abs(P))) <= 1e-12:
         return False
     if not _pitch_plane_consistent(P):
@@ -238,17 +243,21 @@ def _valid_geometry(
     return True
 
 
-def _check_geometry(H: np.ndarray, pairs: Sequence[tuple[float, float, float, float]]) -> bool:
+def _check_geometry(
+    H: np.ndarray,
+    pairs: Sequence[tuple[float, float, float, float]],
+    probes: Sequence[tuple[float, float]] | None = None,
+) -> bool:
     try:
-        P = np.linalg.inv(H)
+        P_raw = np.linalg.inv(H)
     except np.linalg.LinAlgError:
         return False
-    if not np.isfinite(P).all():
+    if not np.isfinite(P_raw).all():
         return False
-    scale = float(np.max(np.abs(P)))
+    scale = float(np.max(np.abs(P_raw)))
     if scale <= 1e-12:
         return False
-    P = P / scale
+    P = P_raw / scale
     if not _pitch_plane_consistent(P):
         return False
     if len(pairs) < 4:
@@ -277,16 +286,14 @@ def _check_geometry(H: np.ndarray, pairs: Sequence[tuple[float, float, float, fl
     ratio = span / spread
     if ratio < 0.35 or ratio > 200.0:
         return False
-    return _valid_geometry(H, pairs)
+    return _valid_geometry(H, pairs, probes, inverse=P_raw)
 
 
-def _obs_uncertainty(
+def _obs_covariance(
     H: np.ndarray,
     pairs: Sequence[tuple[float, float, float, float]],
-    eval_pts: Sequence[tuple[float, float]],
-    sigma: float = 1.0,
-) -> tuple[float, float] | None:
-    if H is None or len(pairs) < 4 or not eval_pts:
+) -> np.ndarray | None:
+    if H is None or len(pairs) < 4:
         return None
     uv = np.array([[p[0], p[1]] for p in pairs], dtype=np.float64)
     z = _project_points(H, uv)
@@ -307,35 +314,66 @@ def _obs_uncertainty(
     J[1::2, 6] = -x * y
     J[1::2, 7] = -y * y
     try:
-        C = np.linalg.inv(J.T @ J + 1e-6 * np.eye(8))
+        return np.linalg.inv(J.T @ J + 1e-6 * np.eye(8))
     except np.linalg.LinAlgError:
+        return None
+
+
+def _obs_uncertainty_from_covariance(
+    H: np.ndarray,
+    covariance: np.ndarray,
+    eval_pts: Sequence[tuple[float, float]],
+    sigma: float = 1.0,
+) -> tuple[float, float] | None:
+    if covariance is None or not eval_pts:
         return None
     E = np.asarray(eval_pts, dtype=np.float64).reshape(-1, 2)
     zz = _project_points(H, E)
-    values: list[float] = []
-    for i in range(len(E)):
-        if not np.isfinite(zz[i]).all():
-            continue
-        qx, qy = float(zz[i, 0]), float(zz[i, 1])
-        if not (-50.0 <= qx <= 155.0 and -50.0 <= qy <= 118.0):
-            continue
-        Dg = np.zeros((2, 8), dtype=np.float64)
-        Dg[0, 0] = qx
-        Dg[0, 1] = qy
-        Dg[0, 2] = 1.0
-        Dg[0, 6] = -qx * qx
-        Dg[0, 7] = -qx * qy
-        Dg[1, 3] = qx
-        Dg[1, 4] = qy
-        Dg[1, 5] = 1.0
-        Dg[1, 6] = -qx * qy
-        Dg[1, 7] = -qy * qy
-        cov = sigma * sigma * (Dg @ C @ Dg.T)
-        values.append(math.sqrt(max(float(cov[0, 0] + cov[1, 1]), 0.0)))
-    if not values:
+    qx_all = zz[:, 0]
+    qy_all = zz[:, 1]
+    valid = (
+        np.isfinite(zz).all(axis=1)
+        & (qx_all >= -50.0)
+        & (qx_all <= 155.0)
+        & (qy_all >= -50.0)
+        & (qy_all <= 118.0)
+    )
+    if not valid.any():
         return None
-    arr = np.asarray(values, dtype=np.float64)
-    return float(np.median(arr)), float(np.percentile(arr, 90))
+    qx = qx_all[valid]
+    qy = qy_all[valid]
+    count = len(qx)
+    A0 = np.zeros((count, 8), dtype=np.float64)
+    A0[:, 0] = qx
+    A0[:, 1] = qy
+    A0[:, 2] = 1.0
+    A0[:, 6] = -qx * qx
+    A0[:, 7] = -qx * qy
+    A1 = np.zeros((count, 8), dtype=np.float64)
+    A1[:, 3] = qx
+    A1[:, 4] = qy
+    A1[:, 5] = 1.0
+    A1[:, 6] = -qx * qy
+    A1[:, 7] = -qy * qy
+    left0 = A0 @ covariance
+    left1 = A1 @ covariance
+    diagonal = (sigma * sigma) * (np.sum(left0 * A0, axis=1) + np.sum(left1 * A1, axis=1))
+    values = np.sqrt(np.maximum(diagonal, 0.0))
+    return float(np.median(values)), float(np.percentile(values, 90))
+
+
+def _obs_uncertainty(
+    H: np.ndarray,
+    pairs: Sequence[tuple[float, float, float, float]],
+    eval_pts: Sequence[tuple[float, float]],
+    sigma: float = 1.0,
+) -> tuple[float, float] | None:
+    if H is None or len(pairs) < 4 or not eval_pts:
+        return None
+    covariance = _obs_covariance(H, pairs)
+    if covariance is None:
+        return None
+    return _obs_uncertainty_from_covariance(H, covariance, eval_pts, sigma)
 
 
 def _local_apply(g: np.ndarray, z: np.ndarray) -> np.ndarray:
@@ -568,9 +606,7 @@ def _blend_observation(
     H = ph._fit_homography(cur)
     if H is None:
         return None
-    if not _check_geometry(H, cur):
-        return None
-    if not _valid_geometry(H, cur, probes):
+    if not _check_geometry(H, cur, probes):
         return None
     pix = np.array([[p[0], p[1]] for p in cur], dtype=np.float64)
     mapped = _project_points(H, pix)
@@ -886,11 +922,14 @@ def _make_pitch_homography(
     )
 
 
-def _raw_keypoint_uv(keypoints: Any) -> np.ndarray:
-    pairs = ph._keypoint_correspondences(keypoints)
+def _pairs_uv(pairs: Sequence[tuple[float, float, float, float]]) -> np.ndarray:
     if not pairs:
         return np.zeros((0, 2), dtype=np.float64)
     return np.array([[p[0], p[1]] for p in pairs], dtype=np.float64)
+
+
+def _raw_keypoint_uv(keypoints: Any) -> np.ndarray:
+    return _pairs_uv(ph._keypoint_correspondences(keypoints))
 
 
 def _main_camera_ok(probes: Sequence[tuple[float, float]] | None) -> bool:
@@ -1083,12 +1122,15 @@ class PitchStabilizer:
         keypoints: Any,
         probes: Sequence[tuple[float, float]],
         raw_uv: np.ndarray,
+        *,
+        pairs_all: Sequence[tuple[float, float, float, float]] | None = None,
     ) -> _Observation | None:
-        fitted = ph.pitch_homography_from_keypoints(keypoints)
+        if pairs_all is None:
+            pairs_all = ph._keypoint_correspondences(keypoints)
+        fitted = ph._pitch_homography_from_pairs(pairs_all)
         if fitted is None:
             return None
         H = np.array(fitted.image_to_pitch, dtype=np.float64, copy=True)
-        pairs_all = ph._keypoint_correspondences(keypoints)
         res = _pitch_residuals(H, pairs_all)
         pairs = [
             p
@@ -1097,9 +1139,7 @@ class PitchStabilizer:
         ]
         if len(pairs) < 4:
             return None
-        if not _check_geometry(H, pairs):
-            return None
-        if not _valid_geometry(H, pairs, probes):
+        if not _check_geometry(H, pairs, probes):
             return None
         targets = np.array([[p[2], p[3]] for p in pairs], dtype=np.float64)
         covariance = np.cov(targets.T)
@@ -1112,7 +1152,10 @@ class PitchStabilizer:
             if containment is not None and containment < 0.7:
                 return None
         eval_pts = list(probes or []) + [(float(u), float(v)) for u, v in raw_uv]
-        unc = _obs_uncertainty(H, pairs, eval_pts)
+        obs_covariance = _obs_covariance(H, pairs)
+        if obs_covariance is None:
+            return None
+        unc = _obs_uncertainty_from_covariance(H, obs_covariance, eval_pts)
         if unc is None:
             return None
         med, p90 = unc
@@ -1123,9 +1166,9 @@ class PitchStabilizer:
         grid_valid = np.isfinite(grid_img).all(axis=1)
         if not grid_valid.any():
             return None
-        grid_unc = _obs_uncertainty(
+        grid_unc = _obs_uncertainty_from_covariance(
             H,
-            pairs,
+            obs_covariance,
             [(float(u), float(v)) for u, v in grid_img[grid_valid]],
         )
         if grid_unc is None:
@@ -1248,9 +1291,15 @@ class PitchStabilizer:
         keypoints: Any,
         probes: Sequence[tuple[float, float]],
         player_pairs: Sequence[tuple[float, float, float, float]] | None = None,
+        keypoint_points: Sequence[tuple[str, float, float]] | None = None,
     ) -> ph.PitchHomography | None:
         probes = list(probes or [])
-        uv = _raw_keypoint_uv(keypoints)
+        if keypoint_points is None:
+            points = ph.keypoint_image_points(keypoints)
+        else:
+            points = list(keypoint_points)
+        pairs_all = ph._correspondences_from_points(points)
+        uv = _pairs_uv(pairs_all)
         has_uv = len(uv) > 0
         self.last_source = "no_state"
 
@@ -1298,7 +1347,7 @@ class PitchStabilizer:
             elif len(prev_uv) >= 2 and len(uv) >= 2:
                 motion_failed = True
 
-        obsq = self._keypoint_observation(keypoints, probes, uv)
+        obsq = self._keypoint_observation(keypoints, probes, uv, pairs_all=pairs_all)
         trusted = (
             obsq is not None
             and obsq.med <= OBS_MED_MAX_M

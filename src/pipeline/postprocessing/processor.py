@@ -40,25 +40,27 @@ class Processor:
         df = merge_player_tracks(df, team_mapping, self.fps, debug=self.debug)
 
         for col in df.columns:
-            df = interpolate_df(df, col, fill=False)
+            if col not in ("Ball", "Ball_video"):
+                df = interpolate_df(df, col, fill=False)
             if smooth:
                 df = smooth_df(df, col)
         return df, team_mapping
 
     def format_data(self, df):
         out = []
-        for frame_number in df.index:
+        columns = list(df.columns)
+        records = df.to_dict("index")
+        for frame_number, row in records.items():
             indiv = {}
             indiv["Boundaries"] = [
-                df.loc[frame_number, "Bottom_Left"],
-                df.loc[frame_number, "Top_Left"],
-                df.loc[frame_number, "Top_Right"],
-                df.loc[frame_number, "Bottom_Right"],
+                row["Bottom_Left"],
+                row["Top_Left"],
+                row["Top_Right"],
+                row["Bottom_Right"],
             ]
-            row = df.loc[frame_number]
             indiv_data = []
             indiv_data_video = []
-            for col in df.columns:
+            for col in columns:
                 if col in ["Bottom_Left", "Top_Left", "Top_Right", "Bottom_Right"]:
                     continue
                 val = row[col]

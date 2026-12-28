@@ -162,6 +162,30 @@ def _row_to_event(row: sqlite3.Row) -> EventRecord:
     )
 
 
+def _event_values(record: EventRecord) -> tuple[Any, ...]:
+    return (
+        record.project_id,
+        record.half,
+        record.match_time_ms,
+        record.video_elapsed_ms,
+        record.frame_index,
+        record.video_pts,
+        record.video_time_base,
+        record.team,
+        record.from_player,
+        record.from_x,
+        record.from_y,
+        record.to_player,
+        record.to_x,
+        record.to_y,
+        record.event_type,
+        record.score,
+        record.template_version,
+        _dump_json(record.template_snapshot),
+        _dump_json(record.extra),
+    )
+
+
 def create_event(
     connection: sqlite3.Connection,
     record: EventRecord,
@@ -182,29 +206,7 @@ def create_event(
             record_version, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         """,
-        (
-            record.project_id,
-            record.half,
-            record.match_time_ms,
-            record.video_elapsed_ms,
-            record.frame_index,
-            record.video_pts,
-            record.video_time_base,
-            record.team,
-            record.from_player,
-            record.from_x,
-            record.from_y,
-            record.to_player,
-            record.to_x,
-            record.to_y,
-            record.event_type,
-            record.score,
-            record.template_version,
-            _dump_json(record.template_snapshot),
-            _dump_json(record.extra),
-            timestamp,
-            timestamp,
-        ),
+        _event_values(record) + (timestamp, timestamp),
     )
     return record.with_metadata(
         id=int(cursor.lastrowid),
@@ -239,31 +241,7 @@ def restore_event(
             record_version, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (
-            record.id,
-            record.project_id,
-            record.half,
-            record.match_time_ms,
-            record.video_elapsed_ms,
-            record.frame_index,
-            record.video_pts,
-            record.video_time_base,
-            record.team,
-            record.from_player,
-            record.from_x,
-            record.from_y,
-            record.to_player,
-            record.to_x,
-            record.to_y,
-            record.event_type,
-            record.score,
-            record.template_version,
-            _dump_json(record.template_snapshot),
-            _dump_json(record.extra),
-            record_version,
-            created_at,
-            updated_at,
-        ),
+        (record.id,) + _event_values(record) + (record_version, created_at, updated_at),
     )
     return record.with_metadata(
         record_version=record_version,
@@ -314,30 +292,7 @@ def update_event(
             record_version = record_version + 1, updated_at = ?
         WHERE id = ? AND project_id = ? AND record_version = ?
         """,
-        (
-            record.half,
-            record.match_time_ms,
-            record.video_elapsed_ms,
-            record.frame_index,
-            record.video_pts,
-            record.video_time_base,
-            record.team,
-            record.from_player,
-            record.from_x,
-            record.from_y,
-            record.to_player,
-            record.to_x,
-            record.to_y,
-            record.event_type,
-            record.score,
-            record.template_version,
-            _dump_json(record.template_snapshot),
-            _dump_json(record.extra),
-            timestamp,
-            record.id,
-            record.project_id,
-            expected_version,
-        ),
+        _event_values(record)[1:] + (timestamp, record.id, record.project_id, expected_version),
     )
     if cursor.rowcount == 0:
         existing = get_event(connection, record.id)

@@ -57,6 +57,8 @@ def test_no_infer_mode_disables_processing_and_shows_project_folder_action(
         assert window.fps_limit_spin.isEnabled() is False
         toolbar_actions = window.main_toolbar.actions()
         assert window.mac_paths_action in toolbar_actions
+        assert window.report_action in toolbar_actions
+        assert window.report_action.isVisible() is True
         assert window.process_match_action not in toolbar_actions
         assert window.match_queue_action not in toolbar_actions
         assert window.start_live_processing() is False

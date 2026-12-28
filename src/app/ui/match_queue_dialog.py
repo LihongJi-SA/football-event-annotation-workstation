@@ -718,15 +718,14 @@ class MatchQueueDialog(QDialog):
             progress_item.setToolTip(format_match_progress(0.0))
             progress_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             annotation_item = QTableWidgetItem()
+            report_ready = match_report_ready(match)
             annotation_percent = (
-                100.0
-                if match_report_ready(match)
-                else self._annotation_progress.get(str(match.path), 0.0)
+                100.0 if report_ready else self._annotation_progress.get(str(match.path), 0.0)
             )
             annotation_item.setToolTip(format_match_progress(annotation_percent))
             annotation_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             report_item = QTableWidgetItem()
-            _apply_mark_style(report_item, match_report_ready(match), self._mark_font)
+            _apply_mark_style(report_item, report_ready, self._mark_font)
             self.table.setItem(row, 0, round_item)
             self.table.setItem(row, 1, team1_item)
             self.table.setItem(row, 2, team2_item)
@@ -825,12 +824,12 @@ class MatchQueueDialog(QDialog):
 
     def refresh_progress(self) -> None:
         for row, match in enumerate(self._matches):
-            percent = match_progress_percent(match)
+            report_ready = match_report_ready(match)
+            percent = match_progress_percent(match, report_ready=report_ready)
             progress_item = self.table.item(row, MATCH_PROGRESS_COLUMN)
             if progress_item is not None:
                 progress_item.setText("")
                 progress_item.setToolTip(format_match_progress(percent))
-            report_ready = match_report_ready(match)
             report_item = self.table.item(row, REPORT_COLUMN)
             if report_item is not None:
                 _apply_mark_style(report_item, report_ready, self._mark_font)
@@ -857,7 +856,7 @@ class MatchQueueDialog(QDialog):
                     eta,
                     animated=active,
                 )
-            self._update_action_button(row, match)
+            self._update_action_button(row, match, report_ready=report_ready)
         self._request_annotation_scan()
 
     def _on_header_clicked(self, column: int) -> None:
@@ -883,7 +882,9 @@ class MatchQueueDialog(QDialog):
     def _on_workers_changed(self, match: MatchFolder, value: int) -> None:
         self._worker_values[match.folder_name] = int(value)
 
-    def _update_action_button(self, row: int, match: MatchFolder) -> None:
+    def _update_action_button(
+        self, row: int, match: MatchFolder, *, report_ready: bool | None = None
+    ) -> None:
         if row < 0 or row >= len(self._action_buttons):
             return
         button = self._action_buttons[row]
@@ -912,18 +913,20 @@ class MatchQueueDialog(QDialog):
             if spin is not None:
                 spin.setEnabled(False)
             return
-        if match_report_ready(match):
+        if report_ready is None:
+            report_ready = match_report_ready(match)
+        if report_ready:
             button.setText("Completed")
-            button.setToolTip("This match has output/report/report.pdf ready")
+            button.setToolTip("This match has a report PDF under output/report ready")
             _set_action_button_style(button, ACTION_COMPLETED_STYLESHEET)
             button.setEnabled(False)
             if spin is not None:
                 spin.setEnabled(False)
             return
-        if is_match_folder_completed(match):
+        if is_match_folder_completed(match, report_ready=report_ready):
             button.setText("No Report")
             button.setToolTip(
-                "This match is fully processed but output/report/report.pdf is missing"
+                "This match is fully processed but the report PDF under output/report is missing"
             )
             _set_action_button_style(button, ACTION_NO_REPORT_STYLESHEET)
             button.setEnabled(False)

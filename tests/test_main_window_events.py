@@ -299,7 +299,7 @@ def test_editor_toggle_is_rightmost_toolbar_action_and_editor_has_no_new_event_b
     assert window.editor_toggle_action in actions
     assert window.templates_action in actions
     assert window.templates_action.text() == "Templates..."
-    assert [actions.index(action) for action in actions if action.isSeparator()] == [12]
+    assert [actions.index(action) for action in actions if action.isSeparator()] == [13]
     assert window.main_toolbar.widgetForAction(actions[0]) is window.projects_button
     assert window.main_toolbar.widgetForAction(actions[1]) is window.events_csv_button
     assert window.main_toolbar.widgetForAction(actions[2]) is window.tools_button
@@ -308,15 +308,17 @@ def test_editor_toggle_is_rightmost_toolbar_action_and_editor_has_no_new_event_b
     assert actions[3] is window.config_action
     assert actions[4] is window.match_queue_action
     assert window.match_queue_action.text() == "Match Panel..."
-    assert window.main_toolbar.widgetForAction(actions[5]) is not None
-    assert actions[6] is window.templates_action
-    assert actions[7] is window.show_detections_action
-    assert actions[8] is window.show_ids_action
-    assert actions[9] is window.show_coords_action
-    assert actions[10] is window.show_pitch_lines_action
-    assert actions[11] is window.show_keypoints_action
-    assert actions[13] is window.editor_toggle_action
-    assert len(actions) == 14
+    assert actions[5] is window.report_action
+    assert window.report_action.text() == "Match Report..."
+    assert window.main_toolbar.widgetForAction(actions[6]) is not None
+    assert actions[7] is window.templates_action
+    assert actions[8] is window.show_detections_action
+    assert actions[9] is window.show_ids_action
+    assert actions[10] is window.show_coords_action
+    assert actions[11] is window.show_pitch_lines_action
+    assert actions[12] is window.show_keypoints_action
+    assert actions[14] is window.editor_toggle_action
+    assert len(actions) == 15
     assert window.process_match_action.text() == "Process Match"
     assert window.process_match_action.isEnabled() is False
     assert not hasattr(window, "process_match_button")
@@ -490,6 +492,56 @@ def test_ctrl_s_saves_and_ctrl_d_deletes_editor_event(
     )
     assert window.event_table.rowCount() == 0
     assert "Event deleted" in window.statusBar().currentMessage()
+
+
+def test_escape_clears_selected_row_and_resets_editor(
+    qtbot, app_window: MainWindow, tmp_path: Path
+) -> None:
+    window = app_window
+    window.show()
+    window.activateWindow()
+    QApplication.processEvents()
+    open_project(qtbot, window, tmp_path / "escape.sqlite", "Escape")
+    editor = window.event_editor
+    table = window.event_table
+    assert window.event_service is not None
+
+    fill_pass(editor)
+    editor.save_button.click()
+    wait_for_saved_event(qtbot, window, 1)
+    QApplication.processEvents()
+
+    from_edit = editor.field_widget("from")
+    assert isinstance(from_edit, QLineEdit)
+    from_edit.setText("9")
+    from_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+    QApplication.processEvents()
+    QTest.keyClick(from_edit, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    assert editor.mode == "new"
+    assert editor.current_record().from_player == 9
+    assert table.selected_event_id() is None
+
+    item = table.item(0, 0)
+    assert item is not None
+    rect = table.visualItemRect(item)
+    qtbot.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    QApplication.processEvents()
+    assert table.selected_event_id() == 1
+    assert editor.mode == "edit"
+    assert editor.current_record().id == 1
+
+    focus = QApplication.focusWidget()
+    assert focus is not None and focus.window() is window
+    QTest.keyClick(focus, Qt.Key.Key_Escape)
+    QApplication.processEvents()
+    assert table.selected_event_id() is None
+    assert table.current_row() == -1
+    assert editor.mode == "new"
+    assert editor.current_record().id is None
+    assert editor.current_record().event_type == "pass"
+    assert editor.current_record().from_player is None
+    assert window.statusBar().currentMessage() == "Selection cleared — new event form."
 
 
 def test_project_open_failure_is_reported_without_enabling_actions(

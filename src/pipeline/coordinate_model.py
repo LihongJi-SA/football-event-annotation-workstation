@@ -104,15 +104,19 @@ class CoordinateModel:
                 homography_matrix = None
 
             if i == 0 or (i % keypoint_interval == 0):
-                keypoints = mem.get(i, self.keypoints.detect_keypoints(frame))
-                mem[i] = keypoints
+                keypoints = mem.get(i)
+                if keypoints is None:
+                    keypoints = self.keypoints.detect_keypoints(frame)
+                    mem[i] = keypoints
                 if len(keypoints) < 4:
                     if i == 0:
                         for j in range(i + 1, len(frames)):
                             next_frame = frames[j]
                             next_gray = cv2.cvtColor(next_frame, cv2.COLOR_BGR2GRAY)
-                            next_keypoints = mem.get(j, self.keypoints.detect_keypoints(next_frame))
-                            mem[j] = next_keypoints
+                            next_keypoints = mem.get(j)
+                            if next_keypoints is None:
+                                next_keypoints = self.keypoints.detect_keypoints(next_frame)
+                                mem[j] = next_keypoints
                             if len(next_keypoints) >= 4:
                                 prev_keypoints = next_keypoints
                                 break
@@ -133,8 +137,10 @@ class CoordinateModel:
             else:
                 optical_flow_keypoints = self.keypoints.calculate_optical_flow(frame, prev_gray, prev_keypoints, curr_gray)
                 if len(optical_flow_keypoints) < 4:
-                    keypoints = mem.get(i, self.keypoints.detect_keypoints(frame))
-                    mem[i] = keypoints
+                    keypoints = mem.get(i)
+                    if keypoints is None:
+                        keypoints = self.keypoints.detect_keypoints(frame)
+                        mem[i] = keypoints
                     keypoints = {**keypoints, **optical_flow_keypoints}
                 else:
                     keypoints = {**optical_flow_keypoints, **mem.get(i, {})}

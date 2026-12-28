@@ -166,6 +166,10 @@ def test_match_progress_uses_report_manifest_and_canonical_fallbacks(tmp_path: P
     report_dir = report_match / "output" / "report"
     report_dir.mkdir(parents=True)
     (report_dir / "report.pdf").write_bytes(b"%PDF")
+    team_report_match = create_structured_match(library, "第6轮-甲-乙")
+    team_report_dir = team_report_match / "output" / "report" / "甲"
+    team_report_dir.mkdir(parents=True)
+    (team_report_dir / "第6轮-甲-乙-甲报告.pdf").write_bytes(b"%PDF")
     legacy_suffix = create_structured_match(library, "第2轮-甲-乙=1")
     manifest_match = create_structured_match(library, "第3轮-甲-乙")
     write_manifest(
@@ -189,6 +193,8 @@ def test_match_progress_uses_report_manifest_and_canonical_fallbacks(tmp_path: P
     assert format_match_progress(100.0) == "100.00%"
     assert match_report_ready(by_name[report_match.name]) is True
     assert is_match_folder_completed(by_name[report_match.name]) is True
+    assert match_report_ready(by_name[team_report_match.name]) is True
+    assert match_progress_percent(by_name[team_report_match.name]) == 100.0
     assert match_progress_percent(by_name[legacy_suffix.name]) == 0.0
     assert is_match_folder_completed(by_name[legacy_suffix.name]) is False
     assert manifest_progress_counts(manifest_match) == (3, 5)

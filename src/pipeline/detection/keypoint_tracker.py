@@ -232,8 +232,9 @@ class KeypointTracker:
         move_amounts = np.linalg.norm(new_points - prev_points, axis=1)
         mean_move_amount = np.mean(move_amounts)
         std_move_amount = np.std(move_amounts) + 1e-6
+        prev_keys = list(prev_keypoints.keys())
         for j, (point, new_point) in enumerate(zip(prev_points, new_points)):
-            key = list(prev_keypoints.keys())[j]
+            key = prev_keys[j]
 
             curr_move_amount = move_amounts[j]
             curr_z_score = (curr_move_amount - mean_move_amount) / std_move_amount
