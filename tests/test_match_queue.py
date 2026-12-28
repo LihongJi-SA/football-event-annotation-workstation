@@ -793,6 +793,46 @@ def test_annotation_progress_uses_latest_event_frame_over_total_match_frames(
         QApplication.processEvents()
 
 
+def test_annotation_progress_ignores_substitution_events(
+    tmp_path: Path, synthetic_video: Path
+) -> None:
+    library = tmp_path / "library"
+    folder = create_structured_match(library, "第1轮-甲-乙=1")
+    write_annotated_match(folder, synthetic_video, [(1, 9), (2, 13)])
+    service = EventService.open(folder / "data" / "project.sqlite", project_name="Match")
+    service.create_event(
+        EventRecord(
+            half=2,
+            match_time_ms=80_000,
+            frame_index=40,
+            event_type="substitution",
+            team=1,
+            from_player=66,
+            to_player=88,
+        )
+    )
+    assert latest_annotated_event_frames(folder) == {1: 9, 2: 13}
+    assert annotation_progress_percent(folder) == pytest.approx(58.0 * 100.0 / 90.0)
+
+    substitution_only = create_structured_match(library, "第2轮-丙-丁")
+    only_service = EventService.open(
+        substitution_only / "data" / "project.sqlite", project_name="Match"
+    )
+    only_service.create_event(
+        EventRecord(
+            half=1,
+            match_time_ms=20_000,
+            frame_index=7,
+            event_type="substitution",
+            team=1,
+            from_player=66,
+            to_player=88,
+        )
+    )
+    assert latest_annotated_event_frames(substitution_only) == {}
+    assert annotation_progress_percent(substitution_only) == 0.0
+
+
 def test_content_status_and_legacy_suffixed_folders_are_not_renamed(tmp_path: Path) -> None:
     library = tmp_path / "library"
     canonical = create_structured_match(library, "第1轮-甲-乙")

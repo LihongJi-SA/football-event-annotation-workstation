@@ -4,6 +4,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QWidget
 
+from app.ui.loading_overlay import ProjectLoadingOverlay
 from app.ui.responsive import scaled_px
 from app.video.decoder import DecodedFrame
 
@@ -97,6 +98,7 @@ class VideoCanvas(QWidget):
         self._image: QImage | None = None
         self._placeholder = "Open a match video to begin."
         self._overlay_widget: QWidget | None = None
+        self.loading_overlay = ProjectLoadingOverlay(self)
         self.setMinimumSize(
             max(320, scaled_px(320, self)),
             max(180, scaled_px(180, self)),
@@ -113,6 +115,8 @@ class VideoCanvas(QWidget):
         if widget is not None:
             widget.setGeometry(self.rect())
             widget.raise_()
+        if self.loading_overlay.active:
+            self.loading_overlay.raise_()
 
     @property
     def overlay_widget(self) -> QWidget | None:
@@ -123,6 +127,9 @@ class VideoCanvas(QWidget):
         if self._overlay_widget is not None:
             self._overlay_widget.setGeometry(self.rect())
             self._overlay_widget.raise_()
+        self.loading_overlay.setGeometry(self.rect())
+        if self.loading_overlay.active:
+            self.loading_overlay.raise_()
 
     @property
     def has_frame(self) -> bool:

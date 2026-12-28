@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QMimeData, Qt
+from PySide6.QtCore import QMimeData, QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLineEdit, QToolButton
@@ -16,7 +16,7 @@ from app.annotation.schema import load_event_schema
 from app.annotation.templates import TemplateManager
 from app.core.paths import CONFIG_DIR
 from app.detection.coordinate_service import DETECTION_MIME_TYPE, DetectionDragPayload
-from app.main_window import APP_TITLE, MainWindow
+from app.main_window import APP_TITLE, EVENT_TABLE_HEIGHT_RATIO, MainWindow
 from app.ui.formation_panel import FORMATION_CARD_ASPECT_RATIO
 from app.ui.shortcuts_dialog import SHORTCUT_GROUPS
 from tests.test_main_window_detection import click_video, write_synthetic_detections
@@ -561,8 +561,8 @@ def test_create_edit_and_validation_through_main_window(
     next_draft = editor.current_record()
     assert next_draft.score == 1
     assert set_combo_value(editor, "score") == 1
-    assert next_draft.team == 2
-    assert set_combo_value(editor, "team") == 2
+    assert next_draft.team == 1
+    assert set_combo_value(editor, "team") == 1
     assert next_draft.from_player == 11
     assert editor.field_widget("from").text() == "11"
     assert next_draft.to_player is None
@@ -570,7 +570,7 @@ def test_create_edit_and_validation_through_main_window(
     assert editor.coordinate_widget("from_coordinates").texts() == ("", "")
     assert editor.coordinate_widget("to_coordinates").texts() == ("", "")
     assert editor.field_widget("half").currentData() == 1
-    assert editor.field_widget("time").text() == "00:15"
+    assert editor.field_widget("time").text() == ""
     assert editor.field_widget("frame").text() == ""
 
     window._on_event_selected(1)
@@ -690,8 +690,11 @@ def test_save_event_focuses_video_canvas_for_space_playback(
     assert QApplication.focusWidget() is window.video_canvas
     assert editor.field_widget("frame").hasFocus() is False
     next_draft = editor.current_record()
-    assert next_draft.team == 2 and next_draft.from_player == 11
-    assert next_draft.half == 1 and next_draft.match_time_ms == 15_000
+    assert next_draft.team == 1 and next_draft.from_player == 11
+    assert next_draft.half == 1 and next_draft.match_time_ms is None
+    assert next_draft.frame_index is None
+    assert editor.field_widget("time").text() == ""
+    assert editor.field_widget("frame").text() == ""
     assert editor.field_widget("from").text() == "11"
     assert editor.coordinate_widget("from_coordinates").texts() == ("", "")
 
@@ -728,14 +731,14 @@ def test_new_event_defaults_to_pass_without_inheriting_values(qtbot, templates_p
         assert service.events[0].score == 1
 
         assert editor.mode == "new"
-        assert editor.current_event_type() == "shot"
-        next_shot = editor.current_record()
-        assert next_shot.event_type == "shot"
-        assert next_shot.half == 1 and next_shot.match_time_ms == 20_000
-        assert next_shot.frame_index is None
-        assert next_shot.team == 1 and next_shot.from_player is None
-        assert next_shot.from_x is None and next_shot.from_y is None
-        assert next_shot.score == 0
+        assert editor.current_event_type() == "pass"
+        next_draft = editor.current_record()
+        assert next_draft.event_type == "pass"
+        assert next_draft.half == 1 and next_draft.match_time_ms is None
+        assert next_draft.frame_index is None
+        assert next_draft.team == 1 and next_draft.from_player is None
+        assert next_draft.from_x is None and next_draft.from_y is None
+        assert next_draft.score == 1
 
         window.new_event_action.trigger()
         assert editor.mode == "new"
@@ -754,25 +757,25 @@ def test_new_event_defaults_to_pass_without_inheriting_values(qtbot, templates_p
         assert sorted(event.event_type for event in service.events) == ["pass", "shot"]
         assert editor.mode == "new"
         next_pass = editor.current_record()
-        assert next_pass.team == 2
+        assert next_pass.team == 1
         assert next_pass.from_player == 14
         assert next_pass.to_player is None
         assert next_pass.from_x is None
         assert next_pass.from_y is None
         assert next_pass.score == 1
         assert next_pass.half == 1
-        assert next_pass.match_time_ms == 25_000
+        assert next_pass.match_time_ms is None
         assert next_pass.frame_index is None
-        assert editor.field_widget("time").text() == "00:25"
+        assert editor.field_widget("time").text() == ""
         assert editor.field_widget("frame").text() == ""
-        assert editor.field_widget("team").currentData() == 2
+        assert editor.field_widget("team").currentData() == 1
 
         editor.clear_button.click()
         QApplication.processEvents()
         assert editor.mode == "new"
         assert editor.current_event_type() == "pass"
         assert editor.current_record().score == 1
-        assert editor.current_record().team == 2
+        assert editor.current_record().team == 1
         assert editor.current_record().from_player is None
         assert window.event_table.selected_event_id() is None
 
@@ -1224,8 +1227,9 @@ def test_detection_click_autofill_drag_drop_and_edit_mode(
     click_video(qtbot, window, 16, 20)
     QApplication.processEvents()
     assert widget.texts() == ("10", "31")
-    assert to_widget.texts() == ("52.5", "31")
-    assert "auto-filled" in window.statusBar().currentMessage()
+    assert to_widget.texts() == ("48.2", "22.9")
+    assert "already filled" in window.statusBar().currentMessage()
+    assert "drag" in window.statusBar().currentMessage()
 
     assert widget.handle_mime(payload_mime((52.5, 31.0))) is True
     assert widget.texts() == ("52.5", "31")
@@ -1805,3 +1809,232 @@ def test_sort_by_frame_button_orders_display_and_keeps_storage_order(
     assert table.selected_event_id() == 1
     assert "Events sorted by frame (3)." in window.statusBar().currentMessage()
     assert [record.id for record in window.event_service.events] == [2, 1, 3]
+
+
+def test_hide_events_button_filters_selected_event_types(
+    qtbot, app_window: MainWindow, templates_path: Path, tmp_path: Path
+) -> None:
+    schema = load_event_schema()
+    manager = TemplateManager(schema, templates_path)
+    db_path = tmp_path / "hide-events.sqlite"
+    service = EventService.open(db_path, schema=schema, templates=manager, project_name="Hide")
+    pass_record = EventRecord(
+        half=1,
+        frame_index=10,
+        match_time_ms=1_000,
+        event_type="pass",
+        team=1,
+        from_player=7,
+        from_x=12.5,
+        from_y=30.0,
+        to_player=11,
+        to_x=40.0,
+        to_y=22.0,
+        score=1,
+    )
+    sub_record = EventRecord(
+        half=1,
+        frame_index=20,
+        match_time_ms=2_000,
+        event_type="substitution",
+        team=1,
+        from_player=66,
+        to_player=88,
+    )
+    dribble_record = EventRecord(
+        half=1,
+        frame_index=30,
+        match_time_ms=3_000,
+        event_type="dribble",
+        team=2,
+        from_player=5,
+        from_x=50.0,
+        from_y=10.0,
+        to_x=55.0,
+        to_y=12.0,
+        score=1,
+    )
+    created = [
+        service.create_event(pass_record),
+        service.create_event(sub_record),
+        service.create_event(dribble_record),
+    ]
+    pass_id, sub_id, dribble_id = [record.id for record in created]
+    window = app_window
+    button = window.hide_events_button
+    table = window.event_table
+    assert button.isEnabled() is True
+    assert button.x() < window.sort_by_frame_button.x()
+    assert abs(button.y() - window.sort_by_frame_button.y()) <= 2
+    window.open_project_path(db_path)
+    wait_idle(qtbot, window, lambda: window.event_service is not None)
+    assert table.event_count() == 3
+    assert table.isVisible() is True
+    assert table.select_event_id(sub_id)
+
+    menu = window._build_hide_events_menu()
+    actions = {action.text(): action for action in menu.actions() if action.isCheckable()}
+    assert set(actions) == set(schema.event_types)
+    assert all(action.isChecked() is False for action in actions.values())
+    show_all = next(
+        action for action in menu.actions() if action.objectName() == "show_all_events_action"
+    )
+    assert show_all.isEnabled() is False
+
+    actions["substitution"].setChecked(True)
+    QApplication.processEvents()
+    assert table.event_count() == 2
+    visible_ids = [table.event_id_for_row(row) for row in range(table.event_count())]
+    assert sub_id not in visible_ids
+    assert set(visible_ids) == {pass_id, dribble_id}
+    assert table.selected_event_id() is None
+    assert [record.id for record in window.event_service.events] == [
+        pass_id,
+        sub_id,
+        dribble_id,
+    ]
+    assert "substitution events hidden." in window.statusBar().currentMessage()
+    menu.close()
+    menu.deleteLater()
+
+    window._on_show_all_events()
+    QApplication.processEvents()
+    assert table.event_count() == 3
+    assert "All event types shown." in window.statusBar().currentMessage()
+
+
+def test_hide_events_menu_stays_open_for_multiple_toggles(
+    qtbot, app_window: MainWindow, templates_path: Path, tmp_path: Path
+) -> None:
+    schema = load_event_schema()
+    manager = TemplateManager(schema, templates_path)
+    db_path = tmp_path / "hide-events-multi.sqlite"
+    service = EventService.open(db_path, schema=schema, templates=manager, project_name="Hide")
+    pass_id = service.create_event(
+        EventRecord(
+            half=1,
+            frame_index=10,
+            match_time_ms=1_000,
+            event_type="pass",
+            team=1,
+            from_player=7,
+            from_x=12.5,
+            from_y=30.0,
+            to_player=11,
+            to_x=40.0,
+            to_y=22.0,
+            score=1,
+        )
+    ).id
+    sub_id = service.create_event(
+        EventRecord(
+            half=1,
+            frame_index=20,
+            match_time_ms=2_000,
+            event_type="substitution",
+            team=1,
+            from_player=66,
+            to_player=88,
+        )
+    ).id
+    shot_id = service.create_event(
+        EventRecord(
+            half=1,
+            frame_index=30,
+            match_time_ms=3_000,
+            event_type="shot",
+            team=1,
+            from_player=9,
+            from_x=100.0,
+            from_y=34.0,
+            score=1,
+        )
+    ).id
+    window = app_window
+    window.open_project_path(db_path)
+    wait_idle(qtbot, window, lambda: window.event_service is not None)
+    menu = window._build_hide_events_menu()
+    actions = {action.text(): action for action in menu.actions() if action.isCheckable()}
+    menu.popup(QPoint(0, 0))
+    QApplication.processEvents()
+    assert menu.isVisible() is True
+
+    QTest.mouseClick(
+        menu,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        menu.actionGeometry(actions["substitution"]).center(),
+    )
+    QApplication.processEvents()
+    assert actions["substitution"].isChecked() is True
+    assert menu.isVisible() is True
+    assert window.event_table.event_count() == 2
+
+    QTest.mouseClick(
+        menu,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        menu.actionGeometry(actions["shot"]).center(),
+    )
+    QApplication.processEvents()
+    assert actions["shot"].isChecked() is True
+    assert menu.isVisible() is True
+    visible_ids = [
+        window.event_table.event_id_for_row(row) for row in range(window.event_table.event_count())
+    ]
+    assert visible_ids == [pass_id]
+    assert set(window.event_table.hidden_event_types()) == {"substitution", "shot"}
+    assert sub_id not in visible_ids
+    assert shot_id not in visible_ids
+    menu.close()
+    menu.deleteLater()
+
+
+def test_event_table_resize_handle_and_reset_size(
+    qtbot, app_window: MainWindow, templates_path: Path
+) -> None:
+    window = app_window
+    table = window.event_table
+    handle = window.event_table_resize_handle
+    canvas = window.video_canvas
+    reset_button = window.reset_event_table_button
+    assert window.sort_by_frame_button.x() < reset_button.x()
+    assert abs(window.sort_by_frame_button.y() - reset_button.y()) <= 2
+    assert handle.isVisible() is True
+    assert handle.y() + handle.height() <= window.hide_events_button.y()
+
+    QApplication.processEvents()
+    default_height = table.default_panel_height(
+        window.main_splitter.height(), ratio=EVENT_TABLE_HEIGHT_RATIO
+    )
+    assert table.height() == default_height
+    canvas_height_before = canvas.height()
+
+    window._on_event_table_drag_started()
+    window._on_event_table_drag_moved(-120)
+    window._on_event_table_drag_finished()
+    QApplication.processEvents()
+    assert table.height() == default_height + 120
+    assert canvas.height() < canvas_height_before
+
+    window._on_event_table_drag_started()
+    window._on_event_table_drag_moved(10_000)
+    window._on_event_table_drag_finished()
+    QApplication.processEvents()
+    assert table.height() == table.minimum_panel_height()
+
+    window._on_event_table_drag_started()
+    window._on_event_table_drag_moved(-10_000)
+    window._on_event_table_drag_finished()
+    QApplication.processEvents()
+    assert canvas.height() >= canvas.minimumHeight()
+    maximum = table.height()
+    assert maximum > default_height
+    assert table.maximumHeight() == maximum
+
+    reset_button.click()
+    QApplication.processEvents()
+    assert table.height() == table.default_panel_height(
+        window.main_splitter.height(), ratio=EVENT_TABLE_HEIGHT_RATIO
+    )
+    assert "Event list size reset." in window.statusBar().currentMessage()

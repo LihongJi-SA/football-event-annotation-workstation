@@ -170,10 +170,16 @@ def pipeline_worker_count() -> int:
     return max(1, workers)
 
 
-def _background_creationflags() -> int:
+def _background_priority_class() -> int:
     if os.name != "nt":
         return 0
     return int(getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+
+
+def _background_creationflags() -> int:
+    if os.name != "nt":
+        return 0
+    return _background_priority_class() | int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _set_process_priority(process: subprocess.Popen[str], priority_class: int) -> None:
@@ -2256,7 +2262,7 @@ def process_live_project(
                 return
             _state[0] = active
             _cpu_job.set_percent(_playback_cpu_limit if active else _cpu_limit)
-            priority = IDLE_PRIORITY_CLASS if active else _background_creationflags()
+            priority = IDLE_PRIORITY_CLASS if active else _background_priority_class()
             for worker in _workers:
                 _set_process_priority(worker["process"], priority)
 

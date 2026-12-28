@@ -198,19 +198,20 @@ def test_substitution_editor_labels_validation_and_post_save_reset(qtbot) -> Non
     previous = saved[0].with_metadata(id=3, record_version=1)
     editor.prepare_next_event_after_save(previous, context=context)
     assert editor.mode == "new"
-    assert editor.current_event_type() == "substitution"
+    assert editor.current_event_type() == "pass"
     record = editor.current_record()
     assert record.team == 1
     assert record.from_player is None
     assert record.to_player is None
-    assert record.score is None
+    assert record.score == 1
     assert editor.field_widget("from").text() == ""
     assert editor.field_widget("to").text() == ""
-    assert editor.field_label_widget("from").text() == "Player out"
-    assert editor.field_label_widget("to").text() == "Player in"
-    assert record.half == 1 and record.match_time_ms == 30_000
-    assert record.frame_index == 900
-    assert editor.field_widget("frame").text() == "900"
+    assert editor.field_label_widget("from").text() == "From player number"
+    assert editor.field_label_widget("to").text() == "To player number"
+    assert record.half == 1 and record.match_time_ms is None
+    assert record.frame_index is None
+    assert editor.field_widget("time").text() == ""
+    assert editor.field_widget("frame").text() == ""
 
 
 def test_fill_player_number_fills_from_then_to_and_marks_manual(qtbot) -> None:
@@ -252,6 +253,51 @@ def test_fill_player_number_fills_from_then_to_and_marks_manual(qtbot) -> None:
     record = editor.current_record()
     assert record.from_player == 10 and record.to_player == 77
     assert editor.field_widget("to").text() == "77"
+
+
+def test_fill_player_number_from_formation_must_match_selected_team(qtbot) -> None:
+    editor = make_editor(qtbot)
+    context = frame_context(half=1, match_time_ms=30_000, elapsed_ms=30_000, frame_index=900)
+    editor.start_new_event(context=context)
+    combo = editor.event_type_combo
+    combo.setCurrentIndex(combo.findData("substitution"))
+    statuses: list[str] = []
+    editor.statusMessage.connect(statuses.append)
+
+    assert editor.fill_player_number("1", team_id="2") is True
+    assert editor.current_record().from_player == 1
+    assert "no Team is selected" in statuses[-1]
+    issues = editor.validate_draft()
+    assert any(
+        issue.field == "from"
+        and issue.message == "1 was chosen from Team 2 formation, but no Team is selected"
+        for issue in issues
+    )
+
+    set_combo(editor, "team", 1)
+    issues = editor.validate_draft()
+    assert any(
+        issue.field == "from"
+        and issue.message == "1 was chosen from Team 2 formation, but Team 1 is selected"
+        for issue in issues
+    )
+
+    assert editor.fill_player_number("2", team_id="2") is True
+    assert editor.current_record().to_player == 2
+    assert "does not match selected Team 1" in statuses[-1]
+
+    set_combo(editor, "team", 2)
+    issues = editor.validate_draft()
+    assert not any("Team 2 formation" in issue.message for issue in issues)
+
+    set_combo(editor, "team", 1)
+    assert any("Team 2 formation" in issue.message for issue in editor.validate_draft())
+    set_text(editor, "from", "5")
+    issues = editor.validate_draft()
+    assert not any(
+        issue.field == "from" and "Team 2 formation" in issue.message for issue in issues
+    )
+    assert any(issue.field == "to" and "Team 2 formation" in issue.message for issue in issues)
 
 
 def test_substitution_swaps_respect_half_time_team_and_order() -> None:

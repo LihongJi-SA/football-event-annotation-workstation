@@ -4,7 +4,15 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QDragEnterEvent, QDragLeaveEvent, QDropEvent, QPalette
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDropEvent,
+    QPalette,
+    QWheelEvent,
+)
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit
 
 from app.annotation.event_model import EventRecord
@@ -444,32 +452,34 @@ def test_detection_click_autofill_respects_manual_values_and_uncalibrated_detect
     assert editor.badge_text("to_coordinates") == "auto · detection"
     assert editor.current_record().to_x == 60.0 and editor.current_record().to_y == 20.0
 
-    filled, _ = editor.fill_coordinates_from_detection((70.0, 40.0), "Player 10")
-    assert filled is True
-    assert widget.texts() == ("70", "40")
+    filled, message = editor.fill_coordinates_from_detection((70.0, 40.0), "Player 10")
+    assert filled is False
+    assert "already filled" in message
+    assert "drag" in message
+    assert widget.texts() == ("52.5", "31")
     assert to_widget.texts() == ("60", "20")
 
     filled, message = editor.fill_coordinates_from_detection(None, "Player 9")
     assert filled is False
     assert "no pitch coordinates" in message
-    assert widget.texts() == ("70", "40")
+    assert widget.texts() == ("52.5", "31")
     assert to_widget.texts() == ("60", "20")
 
     widget.x_edit.setText("10")
     assert editor.badge_text("from_coordinates") == "auto · detection (manual override)"
     filled, message = editor.fill_coordinates_from_detection((52.5, 31.0), "Player 7")
-    assert filled is True
-    assert "To coordinates auto-filled" in message
-    assert widget.texts() == ("10", "40")
-    assert to_widget.texts() == ("52.5", "31")
-    assert editor.current_record().from_x == 10.0 and editor.current_record().from_y == 40.0
+    assert filled is False
+    assert "already filled" in message
+    assert widget.texts() == ("10", "31")
+    assert to_widget.texts() == ("60", "20")
+    assert editor.current_record().from_x == 10.0 and editor.current_record().from_y == 31.0
 
     to_widget.x_edit.setText("33")
     filled, message = editor.fill_coordinates_from_detection((12.0, 34.0), "Player 12")
     assert filled is False
     assert "kept" in message
-    assert widget.texts() == ("10", "40")
-    assert to_widget.texts() == ("33", "31")
+    assert widget.texts() == ("10", "31")
+    assert to_widget.texts() == ("33", "20")
 
 
 def test_drag_drop_fills_coordinates_explicitly_and_marks_manual_override(qtbot) -> None:
@@ -734,7 +744,72 @@ def test_value_combo_fields_share_width_and_right_edge_with_long_team_names(qtbo
     assert editor.scroll_area.horizontalScrollBar().maximum() == 0
 
 
-def test_prepare_next_event_after_save_keeps_team_and_prefills_from_to_player(qtbot) -> None:
+def test_enum_combos_show_longest_choice_completely_with_shared_width(qtbot) -> None:
+    editor = make_editor(qtbot)
+    editor.resize(430, 620)
+    editor.show()
+    qtbot.waitUntil(lambda: editor.width() > 0)
+    for event_type in ("pass", "shot"):
+        index = editor.event_type_combo.findData(event_type)
+        assert index >= 0
+        editor.event_type_combo.setCurrentIndex(index)
+        QApplication.processEvents()
+        QApplication.processEvents()
+        widths: set[int] = set()
+        for name in editor.field_names_visible():
+            widget = editor.field_widget(name)
+            if not isinstance(widget, QComboBox):
+                continue
+            widths.add(widget.width())
+            metrics = widget.fontMetrics()
+            widest = max(
+                (metrics.horizontalAdvance(widget.itemText(row)) for row in range(widget.count())),
+                default=0,
+            )
+            assert widget.width() >= widest + 24, (event_type, name, widget.width(), widest)
+        assert len(widths) == 1
+        assert editor.scroll_area.horizontalScrollBar().maximum() == 0
+    shot_index = editor.event_type_combo.findData("shot")
+    editor.event_type_combo.setCurrentIndex(shot_index)
+    QApplication.processEvents()
+    play_pattern = editor.field_widget("play_pattern")
+    assert isinstance(play_pattern, QComboBox)
+    metrics = play_pattern.fontMetrics()
+    widest = max(
+        metrics.horizontalAdvance(play_pattern.itemText(row)) for row in range(play_pattern.count())
+    )
+    assert play_pattern.width() >= widest + 24
+
+
+def test_invalid_enum_combo_keeps_native_arrow_like_score(qtbot) -> None:
+    editor = make_editor(qtbot)
+    editor.resize(430, 620)
+    editor.show()
+    qtbot.waitUntil(lambda: editor.width() > 0)
+    editor.start_new_event(context=frame_context(), event_type="pass")
+    QApplication.processEvents()
+    editor.save_button.click()
+    QApplication.processEvents()
+    team = editor.field_widget("team")
+    score = editor.field_widget("score")
+    assert isinstance(team, QComboBox)
+    assert isinstance(score, QComboBox)
+    assert editor.field_error_text("team") != ""
+    assert team.is_invalid() is True
+    assert score.is_invalid() is False
+    assert team.styleSheet() == ""
+    assert score.styleSheet() == ""
+    assert team.height() == score.height()
+    assert team.style().metaObject().className() == score.style().metaObject().className()
+    team_image = team.grab().toImage()
+    score_image = score.grab().toImage()
+    assert team_image.size() == score_image.size()
+    for y in range(3, team_image.height() - 3):
+        for x in range(max(0, team_image.width() - 28), max(0, team_image.width() - 3)):
+            assert team_image.pixel(x, y) == score_image.pixel(x, y), (x, y)
+
+
+def test_prepare_next_event_after_save_clears_time_frame_and_prefills_from_to_player(qtbot) -> None:
     editor = make_editor(qtbot)
     context = frame_context(half=2, match_time_ms=46_500, elapsed_ms=1_500, frame_index=45, pts=45)
     editor.start_new_event(context=context)
@@ -759,8 +834,12 @@ def test_prepare_next_event_after_save_keeps_team_and_prefills_from_to_player(qt
     assert record.to_x is None and record.to_y is None
     assert editor.coordinate_widget("from_coordinates").texts() == ("", "")
     assert editor.coordinate_widget("to_coordinates").texts() == ("", "")
-    assert record.half == 2 and record.match_time_ms == 46_500
-    assert record.frame_index == 45
+    assert record.half == 2 and record.match_time_ms is None
+    assert record.frame_index is None
+    assert record.video_elapsed_ms is None
+    assert record.video_pts is None
+    assert editor.field_widget("time").text() == ""
+    assert editor.field_widget("frame").text() == ""
     assert not hasattr(editor, "delete_button")
     assert editor._can_delete_current() is False
 
@@ -776,13 +855,66 @@ def test_prepare_next_event_after_save_keeps_team_and_prefills_from_to_player(qt
     shot_context = editor.current_record().with_metadata(id=2, record_version=1)
     editor.prepare_next_event_after_save(shot_context, context=context)
     assert editor.mode == "new"
-    assert editor.current_event_type() == "shot"
-    assert editor.template.event_type == "shot"
+    assert editor.current_event_type() == "pass"
+    assert editor.template.event_type == "pass"
     assert editor.current_record().team == 2
-    assert editor.current_record().score == 0
+    assert editor.current_record().score == 1
     assert editor.current_record().half == 2
-    assert editor.current_record().match_time_ms == 46_500
-    assert editor.current_record().frame_index == 45
+    assert editor.current_record().match_time_ms is None
+    assert editor.current_record().frame_index is None
+
+
+def test_prepare_next_event_after_save_swaps_team_after_score_zero_pass_and_dribble(
+    qtbot,
+) -> None:
+    editor = make_editor(qtbot)
+    context = frame_context(half=1, match_time_ms=30_000, elapsed_ms=30_000, frame_index=900)
+    editor.start_new_event(context=context)
+    fill_minimal_pass(editor)
+    set_combo(editor, "score", 0)
+    previous_pass = editor.current_record().with_metadata(id=3, record_version=1)
+    assert previous_pass.team == 2 and previous_pass.score == 0
+
+    editor.prepare_next_event_after_save(previous_pass, context=context)
+    assert editor.current_event_type() == "pass"
+    assert editor.current_record().team == 1
+    assert editor.field_widget("team").currentData() == 1
+    assert editor.current_record().score == 1
+
+    dribble_index = editor.event_type_combo.findData("dribble")
+    assert dribble_index >= 0
+    editor.event_type_combo.setCurrentIndex(dribble_index)
+    set_combo(editor, "team", 1)
+    set_combo(editor, "score", 0)
+    previous_dribble = editor.current_record().with_metadata(id=4, record_version=1)
+    assert previous_dribble.event_type == "dribble"
+    assert previous_dribble.team == 1 and previous_dribble.score == 0
+
+    editor.prepare_next_event_after_save(previous_dribble, context=context)
+    assert editor.current_event_type() == "pass"
+    assert editor.template.event_type == "pass"
+    assert editor.current_record().team == 2
+    assert editor.field_widget("team").currentData() == 2
+    assert editor.current_record().score == 1
+
+
+def test_prepare_next_event_after_score_one_dribble_keeps_from_player(qtbot) -> None:
+    editor = make_editor(qtbot)
+    context = frame_context(half=1, match_time_ms=30_000, elapsed_ms=30_000, frame_index=900)
+    editor.start_new_event(context=context, event_type="dribble")
+    fill_minimal_pass(editor)
+    set_coords(editor, "to_coordinates", "40", "22")
+    previous = editor.current_record().with_metadata(id=5, record_version=1)
+    assert previous.event_type == "dribble"
+    assert previous.score == 1
+    assert previous.team == 2
+    assert previous.from_player == 7 and previous.to_player is None
+
+    editor.prepare_next_event_after_save(previous, context=context)
+    assert editor.current_event_type() == "pass"
+    assert editor.current_record().team == 2
+    assert editor.current_record().from_player == 7
+    assert editor.field_widget("from").text() == "7"
 
 
 def test_full_precision_dropped_coordinates_fit_visible_input_fields(qtbot) -> None:
@@ -1416,3 +1548,172 @@ def test_team_lineup_validation_skips_without_config_and_refreshes(qtbot) -> Non
     editor.saveRequested.connect(saved.append)
     editor.save_button.click()
     assert len(saved) == 1
+
+
+def _wheel_event(delta: int) -> QWheelEvent:
+    return QWheelEvent(
+        QPointF(10, 10),
+        QPointF(10, 10),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+
+
+def test_editor_selection_combos_ignore_wheel_and_keyboard(qtbot) -> None:
+    editor = make_editor(qtbot)
+    editor.show()
+    editor.start_new_event(context=frame_context(), event_type="substitution")
+    event_type_combo = editor.event_type_combo
+    assert event_type_combo.currentData() == "substitution"
+    for delta in (120, 240, 1200, -120, -240):
+        QApplication.sendEvent(event_type_combo, _wheel_event(delta))
+    QApplication.processEvents()
+    assert editor.current_event_type() == "substitution"
+
+    event_type_combo.setFocus()
+    QApplication.processEvents()
+    for key in (
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_Home,
+        Qt.Key.Key_End,
+        Qt.Key.Key_PageUp,
+        Qt.Key.Key_PageDown,
+        Qt.Key.Key_Return,
+        Qt.Key.Key_Enter,
+        Qt.Key.Key_Space,
+        Qt.Key.Key_S,
+        Qt.Key.Key_P,
+        Qt.Key.Key_F4,
+    ):
+        QTest.keyClick(event_type_combo, key)
+    QApplication.processEvents()
+    assert editor.current_event_type() == "substitution"
+    assert not event_type_combo.view().window().isVisible()
+
+    editor.start_new_event(context=frame_context(), event_type="pass")
+    set_combo(editor, "team", 2)
+    scalar_names = {
+        name
+        for name in editor.field_names_visible()
+        if isinstance(editor.field_widget(name), QComboBox)
+    }
+    assert {"half", "team", "score"}.issubset(scalar_names)
+    for name in sorted(scalar_names):
+        combo = editor.field_widget(name)
+        assert isinstance(combo, QComboBox)
+        start_index = combo.currentIndex()
+        for delta in (120, 240, -120, -240):
+            QApplication.sendEvent(combo, _wheel_event(delta))
+        combo.setFocus()
+        QApplication.processEvents()
+        for key in (
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+            Qt.Key.Key_Home,
+            Qt.Key.Key_End,
+            Qt.Key.Key_PageUp,
+            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Return,
+            Qt.Key.Key_Enter,
+            Qt.Key.Key_Space,
+            Qt.Key.Key_1,
+            Qt.Key.Key_2,
+        ):
+            QTest.keyClick(combo, key)
+        QApplication.processEvents()
+        assert combo.currentIndex() == start_index, name
+        assert not combo.view().window().isVisible(), name
+
+    event_type_combo.setFocus()
+    QApplication.processEvents()
+    assert event_type_combo.hasFocus()
+    QTest.keyClick(event_type_combo, Qt.Key.Key_Tab)
+    QApplication.processEvents()
+    assert not event_type_combo.hasFocus()
+
+
+def test_editor_combo_popup_blocks_keyboard_and_wheel_but_not_mouse(qtbot) -> None:
+    editor = make_editor(qtbot)
+    editor.show()
+    editor.start_new_event(context=frame_context(), event_type="pass")
+    combo = editor.event_type_combo
+    combo.setCurrentIndex(combo.findData("substitution"))
+    assert editor.current_event_type() == "substitution"
+    combo.showPopup()
+    QApplication.processEvents()
+    view = combo.view()
+    popup = view.window()
+    try:
+        assert popup.isVisible()
+        hovered = view.visualRect(view.model().index(0, 0))
+        QTest.mouseMove(view.viewport(), hovered.center())
+        QApplication.processEvents()
+        for key in (
+            Qt.Key.Key_Return,
+            Qt.Key.Key_Enter,
+            Qt.Key.Key_Space,
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+            Qt.Key.Key_Home,
+            Qt.Key.Key_End,
+            Qt.Key.Key_PageUp,
+            Qt.Key.Key_PageDown,
+            Qt.Key.Key_P,
+        ):
+            target = QApplication.focusWidget() or view
+            QTest.keyClick(target, key)
+            QApplication.processEvents()
+            assert popup.isVisible()
+            assert combo.currentData() == "substitution"
+            assert editor.current_event_type() == "substitution"
+        QApplication.sendEvent(view.viewport(), _wheel_event(-120))
+        QApplication.processEvents()
+        assert popup.isVisible()
+        assert combo.currentData() == "substitution"
+        target = QApplication.focusWidget() or view
+        QTest.keyClick(target, Qt.Key.Key_Escape)
+        QApplication.processEvents()
+        assert not popup.isVisible()
+        assert combo.currentData() == "substitution"
+        assert editor.current_event_type() == "substitution"
+
+        combo.showPopup()
+        QApplication.processEvents()
+        view = combo.view()
+        popup = view.window()
+        assert popup.isVisible()
+        target_item = view.visualRect(view.model().index(2, 0))
+        QTest.mouseClick(
+            view.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            target_item.center(),
+        )
+        QApplication.processEvents()
+        assert combo.currentData() == "shot" or view.currentIndex().row() == 2
+    finally:
+        if combo.view().window().isVisible():
+            combo.hidePopup()
+        QApplication.processEvents()
+
+    team_combo = editor.field_widget("team")
+    assert isinstance(team_combo, QComboBox)
+    set_combo(editor, "team", 2)
+    team_combo.showPopup()
+    QApplication.processEvents()
+    try:
+        assert team_combo.view().window().isVisible()
+        for key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Return, Qt.Key.Key_Space):
+            target = QApplication.focusWidget() or team_combo.view()
+            QTest.keyClick(target, key)
+            QApplication.processEvents()
+            assert team_combo.currentData() == 2
+    finally:
+        if team_combo.view().window().isVisible():
+            team_combo.hidePopup()
+        QApplication.processEvents()

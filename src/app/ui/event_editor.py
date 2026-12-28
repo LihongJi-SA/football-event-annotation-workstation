@@ -80,6 +80,97 @@ _SOURCE_TEXT = {
 _COORDINATE_WIDTH_SAMPLE = "105.123456"
 
 
+class _ClickOnlyComboBox(QComboBox):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.view().setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._popup_filter_installed = False
+
+    def showPopup(self) -> None:
+        super().showPopup()
+        app = QApplication.instance()
+        if app is not None and not self._popup_filter_installed:
+            app.installEventFilter(self)
+            self._popup_filter_installed = True
+
+    def hidePopup(self) -> None:
+        self._remove_popup_filter()
+        super().hidePopup()
+
+    def _remove_popup_filter(self) -> None:
+        if not self._popup_filter_installed:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        self._popup_filter_installed = False
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            event.ignore()
+            return
+        event.accept()
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            event.ignore()
+            return
+        event.accept()
+
+    def eventFilter(self, watched, event) -> bool:
+        if self._popup_filter_installed and isinstance(watched, QWidget):
+            popup = self.view().window()
+            if watched is popup or popup.isAncestorOf(watched):
+                event_type = event.type()
+                if event_type in (
+                    QEvent.Type.ShortcutOverride,
+                    QEvent.Type.KeyPress,
+                    QEvent.Type.KeyRelease,
+                ):
+                    if event_type == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                        self.hidePopup()
+                    event.accept()
+                    return True
+                if event_type == QEvent.Type.Wheel:
+                    event.accept()
+                    return True
+        return super().eventFilter(watched, event)
+
+
+class _EventComboBox(_ClickOnlyComboBox):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._invalid = False
+
+    def set_invalid(self, invalid: bool) -> None:
+        invalid = bool(invalid)
+        if invalid == self._invalid:
+            return
+        self._invalid = invalid
+        self.update()
+
+    def is_invalid(self) -> bool:
+        return self._invalid
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self._invalid:
+            return
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QColor("#ef4444"))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            radius = max(4, scaled_px(6, self))
+            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
+        finally:
+            painter.end()
+
+
 class _SourceBadgeLabel(QLabel):
     def __init__(self, width: int, height: int, parent: QWidget | None = None) -> None:
         super().__init__("", parent)
@@ -142,14 +233,17 @@ def _configure_coordinate_edit(edit: QLineEdit) -> None:
     edit.setFixedWidth(width)
 
 
-def _configure_scalar_width(widget: QWidget) -> None:
+def _scalar_base_width(widget: QWidget) -> int:
     widget.ensurePolished()
     padding = max(18, scaled_px(20, widget, minimum=14))
-    width = max(
+    return max(
         scaled_px(110, widget, minimum=96),
         widget.fontMetrics().horizontalAdvance(_COORDINATE_WIDTH_SAMPLE) + padding,
     )
-    widget.setFixedWidth(width)
+
+
+def _configure_scalar_width(widget: QWidget) -> None:
+    widget.setFixedWidth(_scalar_base_width(widget))
 
 
 def _configure_scalar_combo(combo: QComboBox) -> None:
@@ -540,6 +634,7 @@ class EventEditorWidget(QWidget):
     draftCleared = Signal()
     statusMessage = Signal(str)
     jumpRequested = Signal(float)
+    teamSelected = Signal(object)
 
     def __init__(
         self,
@@ -565,9 +660,11 @@ class EventEditorWidget(QWidget):
         self._label_column_width = 0
         self._field_column_min_width = 0
         self._syncing_label_column = False
+        self._syncing_scalar_widths = False
         self._manual_fields: set[str] = set()
         self._auto_filled_fields: set[str] = set()
         self._player_fill_target: str | None = None
+        self._player_fill_teams: dict[str, str] = {}
         self._parse_errors: dict[str, str] = {}
         self._errors_visible = False
         self._updating = False
@@ -605,7 +702,7 @@ class EventEditorWidget(QWidget):
         type_row = QHBoxLayout()
         type_row.setSpacing(scaled_px(6, self, minimum=4))
         type_row.addWidget(QLabel("Event type:", self))
-        self.event_type_combo = QComboBox(self)
+        self.event_type_combo = _ClickOnlyComboBox(self)
         self.event_type_combo.setToolTip("Event type selects the active template for new drafts")
         type_row.addWidget(self.event_type_combo, 1)
         layout.addLayout(type_row)
@@ -715,12 +812,29 @@ class EventEditorWidget(QWidget):
         finally:
             self._syncing_label_column = False
 
+    def _update_field_column_min_width(self, field_names: list[str]) -> None:
+        field_min_width = 0
+        for name in field_names:
+            widget = self.field_widget(name)
+            if widget is None:
+                continue
+            field_min_width = max(
+                field_min_width,
+                min(
+                    widget.maximumWidth(),
+                    max(widget.minimumWidth(), widget.minimumSizeHint().width()),
+                ),
+            )
+        self._field_column_min_width = field_min_width
+
     def eventFilter(self, watched, event) -> bool:
         if (
             watched is self.scroll_area.viewport()
             and event.type() == QEvent.Type.Resize
             and not self._syncing_label_column
         ):
+            self._apply_scalar_widths()
+            self._update_field_column_min_width(self.field_names_visible())
             self._sync_label_column_width()
         return super().eventFilter(watched, event)
 
@@ -815,19 +929,10 @@ class EventEditorWidget(QWidget):
         ):
             for template_field in fields:
                 previous_focus = self._add_form_field(target_layout, template_field, previous_focus)
-        field_min_width = 0
-        for template_field in visible_fields:
-            widget = self.field_widget(template_field.name)
-            if widget is None:
-                continue
-            field_min_width = max(
-                field_min_width,
-                min(
-                    widget.maximumWidth(),
-                    max(widget.minimumWidth(), widget.minimumSizeHint().width()),
-                ),
-            )
-        self._field_column_min_width = field_min_width
+        self._apply_scalar_widths()
+        self._update_field_column_min_width(
+            [template_field.name for template_field in visible_fields]
+        )
         self._sync_label_column_width()
         QTimer.singleShot(0, self._sync_label_column_width)
         self.scroll_area.verticalScrollBar().setValue(0)
@@ -935,12 +1040,70 @@ class EventEditorWidget(QWidget):
             QWidget.setTabOrder(previous_focus, focus_widget)
         return focus_widget
 
+    @staticmethod
+    def _combo_content_width(combo: QComboBox) -> int:
+        combo.ensurePolished()
+        policy = combo.sizeAdjustPolicy()
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        try:
+            return combo.sizeHint().width()
+        finally:
+            combo.setSizeAdjustPolicy(policy)
+
+    def _minimum_label_width(self) -> int:
+        gap = scaled_px(2, self, minimum=1)
+        badge = scaled_px(8, self, minimum=6)
+        return badge + gap + scaled_px(8, self, minimum=4)
+
+    def _available_scalar_width(self) -> int:
+        if self._syncing_scalar_widths:
+            return 0
+        viewport_width = self.scroll_area.viewport().width()
+        if viewport_width <= 0:
+            return 0
+        spacing = self.core_form_layout.horizontalSpacing()
+        margins = self.form_container_layout.contentsMargins()
+        available = (
+            viewport_width
+            - spacing
+            - self._minimum_label_width()
+            - margins.left()
+            - margins.right()
+        )
+        return max(0, available - scaled_px(2, self, minimum=1))
+
+    def _apply_scalar_widths(self) -> None:
+        if self._syncing_scalar_widths:
+            return
+        widgets = [widget for widget in self._field_widgets.values() if widget is not None]
+        if not widgets:
+            return
+        width = max(_scalar_base_width(widget) for widget in widgets)
+        for widget in widgets:
+            if isinstance(widget, QComboBox):
+                width = max(width, self._combo_content_width(widget))
+        available = self._available_scalar_width()
+        if available > 0:
+            width = min(width, available)
+        width = max(width, min(_scalar_base_width(widget) for widget in widgets))
+        self._syncing_scalar_widths = True
+        try:
+            for widget in widgets:
+                if (
+                    widget.minimumWidth() != width
+                    or widget.maximumWidth() != width
+                    or widget.width() != width
+                ):
+                    widget.setFixedWidth(width)
+        finally:
+            self._syncing_scalar_widths = False
+
     def _create_scalar_widget(
         self, name: str, schema_field: SchemaField, parent: QWidget
     ) -> tuple[QWidget, QWidget]:
         field_type = schema_field.field_type
         if field_type == "enum" or field_type == "boolean":
-            combo = QComboBox(parent)
+            combo = _EventComboBox(parent)
             combo.addItem("", None)
             if field_type == "boolean":
                 combo.addItem("true", True)
@@ -994,6 +1157,9 @@ class EventEditorWidget(QWidget):
                 widget.setItemText(index, self._choice_label("team", choice))
         finally:
             widget.blockSignals(blocked)
+        self._apply_scalar_widths()
+        self._update_field_column_min_width(self.field_names_visible())
+        self._sync_label_column_width()
 
     def set_team_lineups(self, lineups: dict[str, object] | None) -> None:
         normalized: dict[str, frozenset[str]] = {}
@@ -1192,6 +1358,7 @@ class EventEditorWidget(QWidget):
         self._manual_fields.clear()
         self._auto_filled_fields.clear()
         self._player_fill_target = None
+        self._player_fill_teams.clear()
         if context is not None:
             self._video_context = context
         normalized = event_type or (self._schema.event_types[0] if self._schema.event_types else "")
@@ -1236,6 +1403,7 @@ class EventEditorWidget(QWidget):
         self._sync_widgets_from_draft()
         self._refresh_validation_display()
         self._apply_enabled_state()
+        self._emit_team_selected()
         if focus_field:
             self._focus_first_field()
 
@@ -1245,6 +1413,7 @@ class EventEditorWidget(QWidget):
         self._manual_fields.clear()
         self._auto_filled_fields.clear()
         self._player_fill_target = None
+        self._player_fill_teams.clear()
         self._mode = "edit"
         self._active_template = template
         self._draft = record
@@ -1255,35 +1424,58 @@ class EventEditorWidget(QWidget):
         self._sync_widgets_from_draft()
         self._refresh_validation_display()
         self._apply_enabled_state()
+        self._emit_team_selected()
         self._focus_first_field()
+
+    def _emit_team_selected(self) -> None:
+        team = self._draft.team if self._draft is not None else None
+        selected: int | None = None
+        if not isinstance(team, bool):
+            if isinstance(team, int) and team in (1, 2):
+                selected = team
+            elif isinstance(team, str) and team.strip() in {"1", "2"}:
+                selected = int(team.strip())
+        self.teamSelected.emit(selected)
 
     def prepare_next_event_after_save(
         self,
         previous: EventRecord,
         context: VideoFrameContext | None = None,
     ) -> None:
-        if previous.team is not None:
-            self._last_team = previous.team
-        self.start_new_event(context=context, event_type=previous.event_type, focus_field=False)
+        event_type = str(previous.event_type or "").strip().lower()
+        swap_team = (
+            event_type in {"pass", "dribble"} and previous.score == 0 and previous.team in (1, 2)
+        )
+        next_team = 3 - previous.team if swap_team else previous.team
+        if next_team is not None:
+            self._last_team = next_team
+        next_type = (
+            "pass"
+            if "pass" in self._schema.event_types
+            else (self._schema.event_types[0] if self._schema.event_types else "")
+        )
+        self.start_new_event(context=context, event_type=next_type, focus_field=False)
         values: dict[str, Any] = {}
-        if previous.team is not None:
-            values["team"] = previous.team
+        if next_team is not None:
+            values["team"] = next_team
         if previous.to_player is not None and previous.event_type != "substitution":
             values["from"] = previous.to_player
-        if previous.half is not None and previous.match_time_ms is not None:
+        elif event_type == "dribble" and previous.score == 1 and previous.from_player is not None:
+            values["from"] = previous.from_player
+        if previous.half is not None:
             values["half"] = previous.half
-            values["time"] = previous.match_time_ms
-        if values:
-            self._draft = self._draft.set_values(values)
-        if previous.half is not None and previous.match_time_ms is not None:
-            self._draft = self._draft.with_metadata(
-                video_elapsed_ms=previous.video_elapsed_ms,
-                frame_index=previous.frame_index,
-                video_pts=previous.video_pts,
-                video_time_base=previous.video_time_base,
-            )
+        values["time"] = None
+        values["frame"] = None
+        self._draft = self._draft.set_values(values)
+        self._draft = self._draft.with_metadata(
+            video_elapsed_ms=None,
+            frame_index=None,
+            video_pts=None,
+            video_time_base=None,
+        )
         self._sync_widgets_from_draft()
         self._refresh_validation_display()
+        self._emit_team_selected()
         focused = QApplication.focusWidget()
         if focused is not None and (focused is self or self.isAncestorOf(focused)):
             focused.clearFocus()
@@ -1521,6 +1713,7 @@ class EventEditorWidget(QWidget):
                 self._highlight_fade_elapsed_ms = 0
         if name in {"from", "to"}:
             self._player_fill_target = "to" if name == "from" else "from"
+            self._player_fill_teams.pop(name, None)
         if isinstance(widget, QComboBox):
             value = widget.currentData()
             self._parse_errors.pop(name, None)
@@ -1541,6 +1734,8 @@ class EventEditorWidget(QWidget):
         self._errors_visible = True
         self._update_badges()
         self._refresh_validation_display()
+        if name == "team":
+            self._emit_team_selected()
 
     def _parse_coordinate_widget(self, name: str) -> tuple[Any, Any] | None:
         schema_field = self._schema.field(name)
@@ -1713,17 +1908,24 @@ class EventEditorWidget(QWidget):
                 f"{field.label} kept because it was manually edited; "
                 "drag the detection box onto the field to replace it.",
             )
-        target = next(
-            (item for item in available if self._coordinate_pair_is_empty(item.name)),
-            available[0],
-        )
-        field = self._schema.field(target.name)
         if pitch_coordinates is None:
+            field = self._schema.field(available[0].name)
             return (
                 False,
                 f"{detection_label} has no pitch coordinates (calibration unavailable); "
                 f"{field.label} was not auto-filled.",
             )
+        target = next(
+            (item for item in available if self._coordinate_pair_is_empty(item.name)),
+            None,
+        )
+        if target is None:
+            labels = " and ".join(self._schema.field(item.name).label for item in available)
+            return (
+                False,
+                f"{labels} already filled; drag a detection box onto the field to replace it.",
+            )
+        field = self._schema.field(target.name)
         x_value, y_value = pitch_coordinates
         x_name, y_name = field.components
         self._draft = self._draft.set_values({x_name: x_value, y_name: y_value})
@@ -1781,6 +1983,10 @@ class EventEditorWidget(QWidget):
         self._draft = self._draft.set_values({target: value})
         self._manual_fields.add(target)
         self._parse_errors.pop(target, None)
+        if team_id:
+            self._player_fill_teams[target] = str(team_id)
+        else:
+            self._player_fill_teams.pop(target, None)
         remaining = [name for name in candidates if name != target]
         self._player_fill_target = remaining[0] if remaining else target
         self._sync_widgets_from_draft()
@@ -1793,8 +1999,41 @@ class EventEditorWidget(QWidget):
             message += (
                 f" Next click fills {self._field_label(self._player_fill_target, next_field)}."
             )
+        if team_id and (self._draft.team is None or str(self._draft.team) != str(team_id)):
+            if self._draft.team is None:
+                message += f" Team {team_id} formation does not match: no Team is selected."
+            else:
+                message += (
+                    f" Team {team_id} formation does not match selected Team {self._draft.team}."
+                )
         self._set_status(message)
         return True
+
+    def _player_fill_team_issues(self) -> list[ValidationIssue]:
+        if self._active_template is None or not self._player_fill_teams:
+            return []
+        visible = {item.name for item in self._editor_visible_fields(self._active_template)}
+        issues: list[ValidationIssue] = []
+        for name, source_team in self._player_fill_teams.items():
+            if name not in visible:
+                continue
+            value = self._draft.get_value(name)
+            if value is None:
+                continue
+            selected = self._draft.team
+            if selected is not None and str(selected) == str(source_team):
+                continue
+            if selected is None:
+                message = (
+                    f"{value} was chosen from Team {source_team} formation, but no Team is selected"
+                )
+            else:
+                message = (
+                    f"{value} was chosen from Team {source_team} formation, "
+                    f"but Team {selected} is selected"
+                )
+            issues.append(ValidationIssue(name, message))
+        return issues
 
     def _player_lineup_issues(self, existing_fields: set[str]) -> list[ValidationIssue]:
         if self._active_template is None or self._draft.team is None:
@@ -1834,6 +2073,7 @@ class EventEditorWidget(QWidget):
             issues.extend(validate_event_record(self._draft, self._schema, self._active_template))
         else:
             issues.extend(validate_event_record(self._draft, self._schema))
+        issues.extend(self._player_fill_team_issues())
         existing_fields = {issue.field for issue in issues}
         issues.extend(self._player_lineup_issues(existing_fields))
         return issues
@@ -1895,12 +2135,15 @@ class EventEditorWidget(QWidget):
                 )
                 if isinstance(widget, (CoordinatePairWidget, CoordinateListWidget)):
                     widget.set_invalid(bool(messages))
-                elif isinstance(widget, (QLineEdit, QComboBox)):
-                    if isinstance(widget, QLineEdit):
-                        if name in self._highlighted_fields and not messages:
-                            self._apply_highlight_palette(name, widget, self._highlight_strength())
-                        else:
-                            self._restore_highlight_palette(name, widget)
+                elif isinstance(widget, _EventComboBox):
+                    widget.set_invalid(bool(messages))
+                elif isinstance(widget, QComboBox):
+                    widget.setStyleSheet(_INVALID_STYLE if messages else "")
+                elif isinstance(widget, QLineEdit):
+                    if name in self._highlighted_fields and not messages:
+                        self._apply_highlight_palette(name, widget, self._highlight_strength())
+                    else:
+                        self._restore_highlight_palette(name, widget)
                     widget.setStyleSheet(_INVALID_STYLE if messages else "")
 
     def validation_errors(self) -> list[str]:

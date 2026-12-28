@@ -28,6 +28,7 @@ from app.ui.formation_panel import (
 from tests.test_main_window_events import (
     fill_pass,
     open_project,
+    set_combo,
     wait_for_saved_event,
     wait_idle,
 )
@@ -323,6 +324,64 @@ def test_formation_load_failure_shows_non_blocking_placeholders(
     assert "Formation load failed: boom" in second.image_label.text()
     assert "Formation load failed: boom" in window.statusBar().currentMessage()
     assert window.formation_panel.height() >= FORMATION_PANEL_MIN_HEIGHT
+
+
+def test_editor_team_selection_highlights_matching_formation_card_border(
+    qtbot, app_window: MainWindow, tmp_path: Path
+) -> None:
+    window = app_window
+    project_root = tmp_path / "team_highlight"
+    write_config(project_root / "data" / "config.json", CONFIG)
+    open_project(qtbot, window, project_root / "match.sqlite", "Team Highlight")
+    wait_idle(qtbot, window)
+    panel = window.formation_panel
+    editor = window.event_editor
+    team1 = panel.team1_card
+    team2 = panel.team2_card
+    assert panel.selected_team is None
+    assert team1.is_selected is False and team2.is_selected is False
+    assert team1.image_label.highlight_color is None
+    assert team2.image_label.highlight_color is None
+
+    set_combo(editor, "team", 1)
+    QApplication.processEvents()
+    assert panel.selected_team == "1"
+    assert team1.is_selected is True and team2.is_selected is False
+    assert team1.image_label.highlight_color is not None
+    assert team1.image_label.highlight_color.name() == "#fb9d5c"
+    assert team2.image_label.highlight_color is None
+    QApplication.processEvents()
+    image = team1.image_label.grab().toImage()
+    border = image.pixelColor(1, image.height() // 2)
+    assert border.red() > border.green() + 50 and border.green() > border.blue() + 30
+    assert border.blue() < 120
+
+    set_combo(editor, "team", 2)
+    QApplication.processEvents()
+    assert panel.selected_team == "2"
+    assert team1.is_selected is False and team2.is_selected is True
+    assert team2.image_label.highlight_color is not None
+    assert team2.image_label.highlight_color.name() == "#fb9d5c"
+    assert team1.image_label.highlight_color is None
+
+    team_index = editor.field_widget("team").findData(None)
+    assert team_index >= 0
+    editor.field_widget("team").setCurrentIndex(team_index)
+    QApplication.processEvents()
+    assert panel.selected_team is None
+    assert team1.is_selected is False and team2.is_selected is False
+
+    fill_pass(editor, team=1, from_player="66", score=0)
+    editor.save_button.click()
+    wait_for_saved_event(qtbot, window, 1)
+    assert panel.selected_team == "2"
+    assert team2.is_selected is True and team1.is_selected is False
+
+    window._on_event_selected(1)
+    QApplication.processEvents()
+    assert editor.mode == "edit"
+    assert panel.selected_team == "1"
+    assert team1.is_selected is True and team2.is_selected is False
 
 
 def test_clicking_rendered_formation_circles_fills_from_and_to_players(

@@ -5,8 +5,7 @@ English | [中文](#中文说明)
 A PySide6 desktop application for manual football match event annotation. It supports video playback, match clock management, versioned event templates, SQLite persistence, detection overlay with click-to-fill and drag-and-drop, CSV/JSON import and export, and an optional automatic match processing pipeline.
 
 - Repository: https://github.com/LihongJi-SA/football-event-annotation-workstation
-- Full technical documentation (Chinese): `项目详细介绍.md`
-- Development and maintenance conventions (Chinese): `CLAUDE.md`
+- Development and maintenance conventions: `CLAUDE.md`
 
 ---
 
@@ -334,7 +333,6 @@ src/
 基于 PySide6 的足球比赛事件人工标注桌面应用，支持视频回放、比赛时钟、版本化事件模板、SQLite 持久化、检测结果叠加与拖拽填充、CSV/JSON 导入导出，以及可选的比赛自动检测处理管线。
 
 - 仓库：https://github.com/LihongJi-SA/football-event-annotation-workstation
-- 完整技术说明：`项目详细介绍.md`
 - 开发/维护约定：`CLAUDE.md`
 
 ---

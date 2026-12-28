@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -15,6 +15,7 @@ from app.formation import (
     FORMATION_IMAGE_HEIGHT,
     FORMATION_IMAGE_WIDTH,
     MARKER_HIT_RADIUS,
+    TEAM_IDS,
     FormationDisplay,
     FormationTeamDisplay,
     formation_click_positions,
@@ -23,6 +24,8 @@ from app.ui.responsive import scaled_px
 
 FORMATION_CARD_MIN_HEIGHT = 232
 FORMATION_PANEL_MIN_HEIGHT = 252
+SELECTION_HIGHLIGHT_ORANGE = "#f97316"
+SELECTION_HIGHLIGHT_WHITE_MIX = 0.30
 FORMATION_SOURCE_CROPS: dict[str, tuple[int, int, int, int]] = {
     "rendered": (33, 33, 532, 824),
     "png": (34, 34, 531, 820),
@@ -33,8 +36,52 @@ FORMATION_CARD_ASPECT_RATIO = max(
 )
 
 
+def _soft_selection_color() -> QColor:
+    base = QColor(SELECTION_HIGHLIGHT_ORANGE)
+    mix = SELECTION_HIGHLIGHT_WHITE_MIX
+    return QColor(
+        round(base.red() + (255 - base.red()) * mix),
+        round(base.green() + (255 - base.green()) * mix),
+        round(base.blue() + (255 - base.blue()) * mix),
+    )
+
+
 class _FormationImageLabel(QLabel):
     clicked = Signal(object)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._highlight_color: QColor | None = None
+
+    @property
+    def highlight_color(self) -> QColor | None:
+        return self._highlight_color
+
+    def set_highlight_color(self, color: QColor | None) -> None:
+        normalized = QColor(color) if color is not None else None
+        if normalized == self._highlight_color:
+            return
+        self._highlight_color = normalized
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._highlight_color is None:
+            return
+        width = max(2.0, float(scaled_px(3, self)))
+        inset = width / 2.0
+        rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(self._highlight_color, width)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        radius = max(3.0, float(scaled_px(6, self)))
+        painter.drawRoundedRect(rect, radius, radius)
+        painter.end()
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -52,6 +99,7 @@ class FormationCard(QFrame):
         self.source = "empty"
         self.image_path: str | None = None
         self.message = ""
+        self._selected = False
         self._source_pixmap: QPixmap | None = None
         self._scaled_pixmap: QPixmap | None = None
         self._source_crop = (0, 0, 0, 0)
@@ -79,6 +127,18 @@ class FormationCard(QFrame):
     @property
     def has_image(self) -> bool:
         return self._source_pixmap is not None and not self._source_pixmap.isNull()
+
+    @property
+    def is_selected(self) -> bool:
+        return self._selected
+
+    def set_selected(self, selected: bool) -> None:
+        selected = bool(selected)
+        if selected == self._selected:
+            return
+        self._selected = selected
+        color = _soft_selection_color() if selected else None
+        self.image_label.set_highlight_color(color)
 
     def _clear_player_points(self) -> None:
         self._player_points = []
@@ -285,11 +345,28 @@ class FormationPanel(QWidget):
         cards_layout.addWidget(self.team2_card, 1)
         layout.addLayout(cards_layout)
         self._display: FormationDisplay | None = None
+        self._selected_team: str | None = None
         self.set_placeholder("No project open")
 
     @property
     def display(self) -> FormationDisplay | None:
         return self._display
+
+    @property
+    def selected_team(self) -> str | None:
+        return self._selected_team
+
+    def set_selected_team(self, team: object) -> None:
+        normalized: str | None = None
+        if team is not None and not isinstance(team, bool):
+            text = str(team).strip()
+            if text in TEAM_IDS:
+                normalized = text
+        if normalized == self._selected_team:
+            return
+        self._selected_team = normalized
+        for card in self.cards:
+            card.set_selected(card.team_id == normalized)
 
     @property
     def half(self) -> int:

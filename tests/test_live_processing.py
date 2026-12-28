@@ -233,9 +233,15 @@ def test_pipeline_cpu_limit_configuration(monkeypatch) -> None:
     assert pipeline_cpu_limit_percent() == 1
     monkeypatch.setenv("FOOTBALL_PIPELINE_CPU_LIMIT_PERCENT", "not-a-number")
     assert pipeline_cpu_limit_percent() == 75
-    expected_flags = (
+    expected_priority = (
         int(getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)) if os.name == "nt" else 0
     )
+    expected_flags = (
+        expected_priority | int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if os.name == "nt"
+        else 0
+    )
+    assert live_pipeline._background_priority_class() == expected_priority
     assert live_pipeline._background_creationflags() == expected_flags
     monkeypatch.delenv("FOOTBALL_PIPELINE_PLAYBACK_CPU_LIMIT_PERCENT", raising=False)
     assert live_pipeline.pipeline_playback_cpu_limit_percent() == 35
@@ -553,7 +559,7 @@ def test_process_live_project_defers_heavy_work_while_playback_active(
     assert result.ok is True
     assert result.completed_clips == 4
     assert live_pipeline.IDLE_PRIORITY_CLASS in priorities
-    assert live_pipeline._background_creationflags() in priorities
+    assert live_pipeline._background_priority_class() in priorities
     assert 35 in percents
     assert 75 in percents
     manifest = load_manifest(root)

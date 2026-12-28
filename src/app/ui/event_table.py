@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -61,6 +62,30 @@ def _frame_sort_key(record: EventRecord) -> tuple[int, int, int, int, int]:
     )
 
 
+class StayOpenCheckableMenu(QMenu):
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        action = self.actionAt(event.position().toPoint())
+        if action is not None and action.isEnabled() and action.isCheckable():
+            action.trigger()
+            self.setActiveAction(action)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (
+            Qt.Key.Key_Return,
+            Qt.Key.Key_Enter,
+            Qt.Key.Key_Space,
+        ):
+            action = self.activeAction()
+            if action is not None and action.isEnabled() and action.isCheckable():
+                action.trigger()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+
 class EventTableWidget(QTableWidget):
     eventSelected = Signal(int)
     eventFieldEdited = Signal(int, str, str)
@@ -71,6 +96,8 @@ class EventTableWidget(QTableWidget):
         self._schema = schema
         self._table_fields = schema.table_fields()
         self._events: list[EventRecord] = []
+        self._all_events: list[EventRecord] = []
+        self._hidden_event_types: set[str] = set()
         self._event_counts: dict[int, int] = {}
         self._order_mode = ORDER_COLLECTION
         self._syncing = False
@@ -120,6 +147,16 @@ class EventTableWidget(QTableWidget):
     def events(self) -> tuple[EventRecord, ...]:
         return tuple(self._events)
 
+    def hidden_event_types(self) -> frozenset[str]:
+        return frozenset(self._hidden_event_types)
+
+    def set_hidden_event_types(self, event_types: Iterable[str]) -> None:
+        normalized = {str(item) for item in event_types if item}
+        if normalized == self._hidden_event_types:
+            return
+        self._hidden_event_types = normalized
+        self.set_events(self._all_events)
+
     def event_count(self) -> int:
         return len(self._events)
 
@@ -153,7 +190,7 @@ class EventTableWidget(QTableWidget):
             if labels
             else {}
         )
-        self.set_events(self._events)
+        self.set_events(self._all_events)
 
     def _team_display_text(self, value: object) -> str:
         if value is None:
@@ -179,15 +216,16 @@ class EventTableWidget(QTableWidget):
         if normalized == self._order_mode:
             return
         self._order_mode = normalized
-        self.set_events(self._events)
+        self.set_events(self._all_events)
 
     def sort_by_frame(self) -> None:
         self._order_mode = ORDER_FRAME
-        self.set_events(self._events)
+        self.set_events(self._all_events)
 
     def set_events(self, events: Iterable[EventRecord]) -> None:
         selected_id = self.selected_event_id()
         records = list(events)
+        self._all_events = records
         collection_order = sorted(records, key=_collection_sort_key, reverse=True)
         total = len(collection_order)
         self._event_counts = {
@@ -195,10 +233,15 @@ class EventTableWidget(QTableWidget):
             for index, record in enumerate(collection_order)
             if record.id is not None
         }
+        visible = [
+            record
+            for record in records
+            if (record.event_type or "") not in self._hidden_event_types
+        ]
         if self._order_mode == ORDER_FRAME:
-            self._events = sorted(records, key=_frame_sort_key)
+            self._events = sorted(visible, key=_frame_sort_key)
         else:
-            self._events = collection_order
+            self._events = sorted(visible, key=_collection_sort_key, reverse=True)
         self._populate()
         if selected_id is not None and self.select_event_id(selected_id):
             return
@@ -208,12 +251,24 @@ class EventTableWidget(QTableWidget):
         self.scrollToTop()
         self.verticalScrollBar().setValue(0)
 
+    def minimum_panel_height(self) -> int:
+        return max(84, scaled_px(84, self))
+
+    def default_panel_height(self, available_height: int, ratio: float = 0.16) -> int:
+        minimum = self.minimum_panel_height()
+        maximum = max(160, scaled_px(160, self))
+        return max(minimum, min(maximum, int(round(available_height * ratio))))
+
+    def set_panel_height(self, height: int) -> int:
+        target = max(self.minimum_panel_height(), int(height))
+        if self.minimumHeight() != target or self.maximumHeight() != target:
+            self.setFixedHeight(target)
+        return target
+
     def set_relative_height(self, available_height: int, ratio: float = 0.16) -> int:
         if available_height <= 0:
             return self.height()
-        minimum = max(84, scaled_px(84, self))
-        maximum = max(160, scaled_px(160, self))
-        target = max(minimum, min(maximum, int(round(available_height * ratio))))
+        target = self.default_panel_height(available_height, ratio)
         if self.minimumHeight() != target or self.maximumHeight() != target:
             self.setFixedHeight(target)
         return target

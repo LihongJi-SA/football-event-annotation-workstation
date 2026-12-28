@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -144,14 +145,19 @@ class EventService:
         schema: EventSchema | None = None,
         templates: TemplateManager | None = None,
         project_name: str = "Untitled project",
+        progress: Callable[[str], None] | None = None,
     ) -> EventService:
         loaded_schema = schema if schema is not None else load_event_schema()
         manager = templates if templates is not None else TemplateManager(loaded_schema)
         database = Database(database_path)
         database.initialize()
+        if progress is not None:
+            progress("events")
         with database.connect() as connection:
             project = get_or_create_default_project(connection, project_name)
             events = list_events(connection, project.id)
+        if progress is not None:
+            progress("history")
         service = cls(database, loaded_schema, manager, project, events)
         service.sync_active_templates()
         return service

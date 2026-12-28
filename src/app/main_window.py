@@ -5,7 +5,17 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QPointF, Qt, QTimer, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QKeyCombination,
+    QObject,
+    QPoint,
+    QPointF,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import QAction, QIcon, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -122,11 +132,19 @@ from app.ui.autosave_dialog import (
 from app.ui.config_dialog import ConfigDialog
 from app.ui.detection_overlay import DetectionOverlayWidget
 from app.ui.event_editor import EventEditorWidget, VideoFrameContext
-from app.ui.event_table import EventTableWidget
+from app.ui.event_table import EventTableWidget, StayOpenCheckableMenu
 from app.ui.formation_panel import FormationPanel
 from app.ui.history_dialog import HistoryDialog
+from app.ui.loading_overlay import (
+    LOADING_STAGE_ACTIVE,
+    LOADING_STAGE_DONE,
+    LOADING_STAGE_FAILED,
+    LOADING_STAGE_PENDING,
+    LOADING_STAGE_SKIPPED,
+)
 from app.ui.mac_paths_dialog import MacPathsDialog
 from app.ui.match_queue_dialog import MatchQueueDialog
+from app.ui.resize_handle import VerticalResizeHandle
 from app.ui.responsive import (
     apply_app_stylesheet,
     scaled_margins,
@@ -166,6 +184,8 @@ ANCHOR_TOOLTIP = (
 
 
 class MainWindow(QMainWindow):
+    loadingStageReported = Signal(int, str)
+
     def __init__(
         self,
         *,
@@ -238,6 +258,12 @@ class MainWindow(QMainWindow):
         self._pending_restore_frame: int | None = None
         self._pending_open_video_path: Path | None = None
         self._workspace_warnings: tuple[str, ...] = ()
+        self._project_loading_active = False
+        self._project_loading_generation = 0
+        self._loading_open_task_id: int | None = None
+        self._loading_expected_video_path: Path | None = None
+        self._loading_expected_detection_path: Path | None = None
+        self._loading_formation_root: str | None = None
         self._project_half_videos: dict[int, Path] = {}
         self._half_states: dict[int, dict[str, object]] = {}
         self._live_processing_project_path: Path | None = None
@@ -250,6 +276,9 @@ class MainWindow(QMainWindow):
         ]
         self._splitter_ratio = DEFAULT_RIGHT_PANEL_RATIO
         self._editor_min_width = 0
+        self._event_table_custom_height: int | None = None
+        self._event_table_drag_start_height: int | None = None
+        self._event_table_drag_max_height = 0
         self._responsive_timer = QTimer(self)
         self._responsive_timer.setSingleShot(True)
         self._responsive_timer.setInterval(0)
@@ -715,7 +744,8 @@ class MainWindow(QMainWindow):
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal, central)
         self.main_splitter.setChildrenCollapsible(False)
 
-        video_column = QWidget(self.main_splitter)
+        self.video_column = QWidget(self.main_splitter)
+        video_column = self.video_column
         video_layout = QVBoxLayout(video_column)
         video_layout.setContentsMargins(0, 0, 0, 0)
         video_layout.setSpacing(scaled_px(4, self, minimum=2))
@@ -725,9 +755,22 @@ class MainWindow(QMainWindow):
         self.detection_overlay = DetectionOverlayWidget(self.video_canvas)
         video_layout.addWidget(self.video_canvas, 1)
 
+        self.event_table_resize_handle = VerticalResizeHandle(video_column)
+        self.event_table_resize_handle.dragStarted.connect(self._on_event_table_drag_started)
+        self.event_table_resize_handle.dragMoved.connect(self._on_event_table_drag_moved)
+        self.event_table_resize_handle.dragFinished.connect(self._on_event_table_drag_finished)
+        video_layout.addWidget(self.event_table_resize_handle)
+
         table_controls = QHBoxLayout()
         table_controls.setContentsMargins(0, 0, 0, 0)
         table_controls.setSpacing(scaled_px(4, self, minimum=2))
+        self._hide_events_menu: QMenu | None = None
+        self.hide_events_button = QPushButton("Hide Events", video_column)
+        self.hide_events_button.setToolTip(
+            "Choose event types to hide from the collected event table (display only)"
+        )
+        self.hide_events_button.clicked.connect(self._on_hide_events_clicked)
+        table_controls.addWidget(self.hide_events_button)
         table_controls.addStretch(1)
         self.sort_by_frame_button = QPushButton("Sort by Frame", video_column)
         self.sort_by_frame_button.setToolTip(
@@ -735,6 +778,12 @@ class MainWindow(QMainWindow):
         )
         self.sort_by_frame_button.clicked.connect(self._on_sort_events_by_frame)
         table_controls.addWidget(self.sort_by_frame_button)
+        self.reset_event_table_button = QPushButton("Reset Size", video_column)
+        self.reset_event_table_button.setToolTip(
+            "Reset the collected event list to its default height"
+        )
+        self.reset_event_table_button.clicked.connect(self._on_reset_event_table_size)
+        table_controls.addWidget(self.reset_event_table_button)
         video_layout.addLayout(table_controls)
 
         self.event_table = EventTableWidget(self._schema, video_column)
@@ -975,6 +1024,9 @@ class MainWindow(QMainWindow):
         self.controller.playbackStateChanged.connect(self._on_playback_state_changed)
         self.controller.speedChanged.connect(self._on_speed_changed)
         self.controller.errorOccurred.connect(self._on_error)
+        self.loadingStageReported.connect(
+            self._on_loading_stage_reported, Qt.ConnectionType.QueuedConnection
+        )
 
         self.detection_overlay.selectionChanged.connect(self._on_detection_selection_changed)
         self.detection_overlay.ambiguityRequested.connect(self._on_ambiguity_requested)
@@ -1003,6 +1055,7 @@ class MainWindow(QMainWindow):
         self.event_editor.draftCleared.connect(self._on_editor_draft_cleared)
         self.event_editor.statusMessage.connect(self._on_editor_status_message)
         self.event_editor.jumpRequested.connect(self._on_editor_jump_requested)
+        self.event_editor.teamSelected.connect(self.formation_panel.set_selected_team)
         self.formation_panel.playerClicked.connect(self._on_formation_player_clicked)
 
         self.event_runner.taskSucceeded.connect(self._on_event_task_succeeded)
@@ -1163,6 +1216,16 @@ class MainWindow(QMainWindow):
         already_open = (
             self._metadata is not None and Path(self._metadata.path).resolve() == resolved
         )
+        if self._project_loading_active:
+            if already_open:
+                self._loading_expected_video_path = resolved
+                self._set_loading_stage("video", LOADING_STAGE_DONE, "Loaded")
+                self._maybe_finish_project_loading()
+            elif not already_opening:
+                self._loading_expected_video_path = resolved
+                self._set_loading_stage(
+                    "video", LOADING_STAGE_ACTIVE, f"Opening {Path(path).name}..."
+                )
         if already_opening or already_open:
             if restore_frame is not None and restore_frame >= 0:
                 if already_open:
@@ -1204,6 +1267,13 @@ class MainWindow(QMainWindow):
         else:
             self.detection_info_label.setText(f"Detections: loading {name}...")
             self.statusBar().showMessage(f"Loading detections from {name}...")
+        if self._project_loading_active:
+            self._loading_expected_detection_path = Path(path).resolve()
+            self._set_loading_stage(
+                "annotation",
+                LOADING_STAGE_ACTIVE,
+                "Updating detections..." if same_source_stable else f"Loading {name}...",
+            )
         self.detection_controller.load_file(str(path), metadata_path=metadata_path)
         self._schedule_workspace_save()
 
@@ -1940,7 +2010,11 @@ class MainWindow(QMainWindow):
         name: str,
         raw_coordinates_path: str | Path | None,
         initial_csv_path: str | Path | None = None,
-    ) -> tuple[EventService, tuple[str, ...]]:
+        generation: int = 0,
+    ) -> tuple[EventService, tuple[str, ...], int]:
+        def report_progress(stage: str) -> None:
+            self.loadingStageReported.emit(generation, stage)
+
         warnings: list[str] = []
         if raw_coordinates_path:
             copy_detection_assets(raw_coordinates_path, project_root_for(project_path))
@@ -1949,6 +2023,7 @@ class MainWindow(QMainWindow):
             schema=self._schema,
             templates=self._templates,
             project_name=name,
+            progress=report_progress,
         )
         if initial_csv_path:
             csv_path = Path(initial_csv_path)
@@ -1956,7 +2031,73 @@ class MainWindow(QMainWindow):
                 service.import_csv(csv_path, profile_name="legacy", replace_existing=False)
             except Exception as exc:
                 warnings.append(f"Could not import {csv_path.name}: {exc}")
-        return service, tuple(warnings)
+        return service, tuple(warnings), generation
+
+    def _begin_project_loading(self, name: str) -> int:
+        self._project_loading_generation += 1
+        generation = self._project_loading_generation
+        self._project_loading_active = True
+        self._loading_open_task_id = None
+        self._loading_expected_video_path = None
+        self._loading_expected_detection_path = None
+        self._loading_formation_root = None
+        overlay = self.video_canvas.loading_overlay
+        overlay.setGeometry(self.video_canvas.rect())
+        overlay.start("Opening project", name)
+        overlay.set_stage("database", LOADING_STAGE_ACTIVE, "Opening database...")
+        overlay.raise_()
+        return generation
+
+    def _finish_project_loading(self) -> None:
+        self._project_loading_active = False
+        self._loading_open_task_id = None
+        self._loading_expected_video_path = None
+        self._loading_expected_detection_path = None
+        self._loading_formation_root = None
+        self.video_canvas.loading_overlay.finish()
+
+    def _set_loading_stage(self, key: str, status: str, detail: str = "") -> None:
+        if not self._project_loading_active:
+            return
+        overlay = self.video_canvas.loading_overlay
+        if overlay.stage_status(key) is None:
+            return
+        overlay.set_stage(key, status, detail)
+
+    def _maybe_finish_project_loading(self) -> None:
+        if not self._project_loading_active:
+            return
+        overlay = self.video_canvas.loading_overlay
+        if any(
+            stage.status in {LOADING_STAGE_PENDING, LOADING_STAGE_ACTIVE}
+            for stage in overlay.stages
+        ):
+            return
+        self._finish_project_loading()
+
+    @Slot(int, str)
+    def _on_loading_stage_reported(self, generation: int, stage: str) -> None:
+        if not self._project_loading_active or generation != self._project_loading_generation:
+            return
+        overlay = self.video_canvas.loading_overlay
+        if stage == "events" and overlay.stage_status("events") == LOADING_STAGE_PENDING:
+            self._set_loading_stage("database", LOADING_STAGE_DONE, "Ready")
+            self._set_loading_stage("events", LOADING_STAGE_ACTIVE, "Loading events...")
+        elif stage == "history" and overlay.stage_status("history") == LOADING_STAGE_PENDING:
+            self._set_loading_stage("events", LOADING_STAGE_DONE, "Loaded")
+            self._set_loading_stage("history", LOADING_STAGE_ACTIVE, "Loading history...")
+
+    def _finalize_project_loading_activation(self) -> None:
+        if not self._project_loading_active:
+            return
+        overlay = self.video_canvas.loading_overlay
+        if overlay.stage_status("video") == LOADING_STAGE_PENDING:
+            self._set_loading_stage("video", LOADING_STAGE_SKIPPED, "No video")
+        if overlay.stage_status("annotation") == LOADING_STAGE_PENDING:
+            self._set_loading_stage("annotation", LOADING_STAGE_SKIPPED, "No annotation file")
+        if overlay.stage_status("formation") == LOADING_STAGE_PENDING:
+            self._set_loading_stage("formation", LOADING_STAGE_SKIPPED, "No formation")
+        self._maybe_finish_project_loading()
 
     def _default_project_name(self, project_path: Path, project_name: str | None) -> str:
         if project_name:
@@ -1980,8 +2121,9 @@ class MainWindow(QMainWindow):
         self._flush_status_history()
         project_path = Path(path)
         name = self._default_project_name(project_path, project_name)
+        generation = self._begin_project_loading(name)
         self.statusBar().showMessage(f"Opening project {name}...")
-        self._submit_event_task(
+        task_id = self._submit_event_task(
             "open_project",
             partial(
                 self._open_project_task,
@@ -1989,8 +2131,13 @@ class MainWindow(QMainWindow):
                 name,
                 raw_coordinates_path,
                 initial_csv_path,
+                generation,
             ),
         )
+        if task_id is None:
+            self._finish_project_loading()
+        else:
+            self._loading_open_task_id = task_id
 
     def open_project_path(
         self,
@@ -2006,8 +2153,9 @@ class MainWindow(QMainWindow):
         self._flush_status_history()
         project_path = Path(path)
         name = self._default_project_name(project_path, project_name)
+        generation = self._begin_project_loading(name)
         self.statusBar().showMessage(f"Opening project {project_path.name}...")
-        self._submit_event_task(
+        task_id = self._submit_event_task(
             "open_project",
             partial(
                 self._open_project_task,
@@ -2015,17 +2163,29 @@ class MainWindow(QMainWindow):
                 name,
                 raw_coordinates_path,
                 initial_csv_path,
+                generation,
             ),
         )
+        if task_id is None:
+            self._finish_project_loading()
+        else:
+            self._loading_open_task_id = task_id
 
     def _activate_project(
-        self, service: EventService, *, extra_warnings: tuple[str, ...] = ()
+        self,
+        service: EventService,
+        *,
+        extra_warnings: tuple[str, ...] = (),
+        loading_generation: int | None = None,
     ) -> None:
         if self._event_service is not None and self._event_service is not service:
             self._workspace_save_timer.stop()
             self._status_history_save_timer.stop()
             self._flush_status_history(self._event_service)
             self.flush_workspace_state()
+        loading_current = self._project_loading_active and (
+            loading_generation is None or loading_generation == self._project_loading_generation
+        )
         self._autosave_timer.stop()
         self._event_service = service
         self._active_project_path = service.database.path
@@ -2039,6 +2199,15 @@ class MainWindow(QMainWindow):
         self._last_integrity_report = None
         self._last_shot_import_result = None
         self._pending_table_update_event_id = None
+        if loading_current:
+            self._loading_expected_video_path = None
+            self._loading_expected_detection_path = None
+            self._loading_formation_root = None
+            self._set_loading_stage("database", LOADING_STAGE_DONE, "Ready")
+            self._set_loading_stage(
+                "events", LOADING_STAGE_DONE, f"{service.event_count()} event(s)"
+            )
+            self._set_loading_stage("history", LOADING_STAGE_DONE, "Loaded")
         self.event_editor.set_busy(False)
         self.event_table.set_display_order("collection")
         self.event_table.set_events(service.events)
@@ -2049,6 +2218,8 @@ class MainWindow(QMainWindow):
         self._restart_autosave_timer()
         self._refresh_autosave_action()
         self._load_project_formation()
+        if loading_current:
+            self._finalize_project_loading_activation()
         context = self._current_video_context()
         self.event_editor.set_video_context(context)
         self.event_editor.start_new_event(
@@ -2445,6 +2616,65 @@ class MainWindow(QMainWindow):
             self._pending_table_update_event_id = None
             self._restore_event_table(service, event_id)
 
+    @Slot()
+    def _on_hide_events_clicked(self) -> None:
+        menu = self._build_hide_events_menu()
+        self._hide_events_menu = menu
+        button = self.hide_events_button
+        menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+
+    def _build_hide_events_menu(self) -> QMenu:
+        menu = StayOpenCheckableMenu(self)
+        hidden = self.event_table.hidden_event_types()
+        for event_type in self._schema.event_types:
+            action = menu.addAction(event_type)
+            action.setCheckable(True)
+            action.setChecked(event_type in hidden)
+            action.toggled.connect(partial(self._on_event_type_visibility_toggled, event_type))
+        menu.addSeparator()
+        show_all_action = menu.addAction("Show All Events")
+        show_all_action.setObjectName("show_all_events_action")
+        show_all_action.setEnabled(bool(hidden))
+        show_all_action.triggered.connect(self._on_show_all_events)
+        return menu
+
+    def _on_event_type_visibility_toggled(self, event_type: str, hidden: bool) -> None:
+        hidden_types = set(self.event_table.hidden_event_types())
+        if hidden:
+            hidden_types.add(event_type)
+        else:
+            hidden_types.discard(event_type)
+        self.event_table.set_hidden_event_types(hidden_types)
+        self.statusBar().showMessage(
+            f"{event_type} events hidden." if hidden else f"{event_type} events shown.",
+            4000,
+        )
+        if self._hide_events_menu is not None:
+            show_all_action = self._show_all_events_action(self._hide_events_menu)
+            if show_all_action is not None:
+                show_all_action.setEnabled(bool(hidden_types))
+
+    @staticmethod
+    def _show_all_events_action(menu: QMenu) -> QAction | None:
+        for action in menu.actions():
+            if action.objectName() == "show_all_events_action":
+                return action
+        return None
+
+    @Slot()
+    def _on_show_all_events(self) -> None:
+        self.event_table.set_hidden_event_types(())
+        self.statusBar().showMessage("All event types shown.", 4000)
+        if self._hide_events_menu is not None:
+            for action in self._hide_events_menu.actions():
+                if action.isCheckable():
+                    action.blockSignals(True)
+                    action.setChecked(False)
+                    action.blockSignals(False)
+            show_all_action = self._show_all_events_action(self._hide_events_menu)
+            if show_all_action is not None:
+                show_all_action.setEnabled(False)
+
     @Slot(int)
     @Slot()
     def _on_sort_events_by_frame(self) -> None:
@@ -2769,9 +2999,15 @@ class MainWindow(QMainWindow):
         if project_path is None:
             self._formation_project_root = None
             self.formation_panel.set_placeholder("No project open")
+            if self._project_loading_active:
+                self._set_loading_stage("formation", LOADING_STAGE_SKIPPED, "No project")
+                self._maybe_finish_project_loading()
             return
         root = project_root_for(project_path)
         self._formation_project_root = str(root)
+        if self._project_loading_active:
+            self._loading_formation_root = str(root)
+            self._set_loading_stage("formation", LOADING_STAGE_ACTIVE, "Loading formation...")
         self.formation_panel.set_loading()
         self._submit_event_task("load_formation", partial(load_formation_display, root))
 
@@ -2976,13 +3212,21 @@ class MainWindow(QMainWindow):
                 return
             if (
                 isinstance(result, tuple)
-                and len(result) == 2
+                and len(result) in {2, 3}
                 and isinstance(result[0], EventService)
             ):
                 extra = result[1]
+                generation = (
+                    result[2]
+                    if len(result) == 3
+                    and isinstance(result[2], int)
+                    and not isinstance(result[2], bool)
+                    else None
+                )
                 self._activate_project(
                     result[0],
                     extra_warnings=extra if isinstance(extra, tuple) else (),
+                    loading_generation=generation,
                 )
                 return
         if kind in {"undo", "redo", "recover_event"}:
@@ -3162,6 +3406,14 @@ class MainWindow(QMainWindow):
         if kind == "load_formation" and isinstance(result, FormationDisplay):
             if result.project_root != self._formation_project_root:
                 return
+            if (
+                self._project_loading_active
+                and self.video_canvas.loading_overlay.stage_status("formation")
+                == LOADING_STAGE_ACTIVE
+            ):
+                self._loading_formation_root = None
+                self._set_loading_stage("formation", LOADING_STAGE_DONE, "Loaded")
+                self._maybe_finish_project_loading()
             self._formation_base_display = result
             self._formation_swaps_key = None
             self._formation_lineup_key = None
@@ -3229,6 +3481,18 @@ class MainWindow(QMainWindow):
         self._update_history_actions()
 
     def _handle_event_task_failed(self, _task_id: int, kind: str, message: str) -> None:
+        if (
+            kind == "open_project"
+            and self._project_loading_active
+            and _task_id == self._loading_open_task_id
+        ):
+            overlay = self.video_canvas.loading_overlay
+            active_key = overlay.active_stage_key() or "database"
+            self._set_loading_stage(active_key, LOADING_STAGE_FAILED, message)
+            for stage in overlay.stages:
+                if stage.status == LOADING_STAGE_PENDING:
+                    self._set_loading_stage(stage.key, LOADING_STAGE_SKIPPED, "Cancelled")
+            self._finish_project_loading()
         if kind in {
             "create_event",
             "update_event",
@@ -3271,6 +3535,14 @@ class MainWindow(QMainWindow):
         elif kind == "load_formation":
             if self._formation_project_root is not None:
                 self.formation_panel.set_error(message)
+            if (
+                self._project_loading_active
+                and self.video_canvas.loading_overlay.stage_status("formation")
+                == LOADING_STAGE_ACTIVE
+            ):
+                self._loading_formation_root = None
+                self._set_loading_stage("formation", LOADING_STAGE_FAILED, message)
+                self._maybe_finish_project_loading()
         prefixes = {
             "open_project": "Project open failed",
             "create_event": "Save failed",
@@ -3457,6 +3729,13 @@ class MainWindow(QMainWindow):
         self._update_play_button()
         self.video_canvas.clear()
         self.video_canvas.set_placeholder("Loading first frame...")
+        if (
+            self._project_loading_active
+            and self._loading_expected_video_path is not None
+            and Path(metadata.path).resolve() == self._loading_expected_video_path
+            and self.video_canvas.loading_overlay.stage_status("video") == LOADING_STAGE_ACTIVE
+        ):
+            self._set_loading_stage("video", LOADING_STAGE_ACTIVE, "Loading first frame...")
         self.detection_overlay.clear()
         if self._detection_dataset is not None:
             self._bind_detection_index()
@@ -3498,6 +3777,16 @@ class MainWindow(QMainWindow):
         self._workspace_frame_index = presentation.frame.index
         self._workspace_elapsed_ms = presentation.elapsed_ms
         self.video_canvas.set_frame(presentation.frame)
+        if (
+            self._project_loading_active
+            and self._metadata is not None
+            and self._loading_expected_video_path is not None
+            and Path(self._metadata.path).resolve() == self._loading_expected_video_path
+            and self.video_canvas.loading_overlay.stage_status("video") == LOADING_STAGE_ACTIVE
+        ):
+            self._loading_expected_video_path = None
+            self._set_loading_stage("video", LOADING_STAGE_DONE, "Loaded")
+            self._maybe_finish_project_loading()
         self.timeline_widget.set_value_ms(presentation.elapsed_ms)
         self.frame_label.setText(f"Frame {presentation.frame.index}")
         self._refresh_time_labels()
@@ -3532,6 +3821,13 @@ class MainWindow(QMainWindow):
         self._reset_navigation_state()
         self._playing = False
         self._pending_open_video_path = None
+        if (
+            self._project_loading_active
+            and self.video_canvas.loading_overlay.stage_status("video") == LOADING_STAGE_ACTIVE
+        ):
+            self._loading_expected_video_path = None
+            self._set_loading_stage("video", LOADING_STAGE_FAILED, message)
+            self._maybe_finish_project_loading()
         self._update_play_button()
         self.statusBar().showMessage(f"Error: {message}", 8000)
 
@@ -3739,6 +4035,7 @@ class MainWindow(QMainWindow):
             target = min(target, frame_count - 1)
         self.frame_nav_edit.setText(str(target))
         self.frame_nav_edit.deselect()
+        self.video_canvas.setFocus(Qt.FocusReason.OtherFocusReason)
         self._reset_navigation_state()
         if target == self._current_frame_index():
             return
@@ -3763,6 +4060,7 @@ class MainWindow(QMainWindow):
             format_clock(self._timeline.match_ms_from_elapsed_ms(target_ms))
         )
         self.match_time_nav_edit.deselect()
+        self.video_canvas.setFocus(Qt.FocusReason.OtherFocusReason)
         self._reset_navigation_state()
         current_ms = (
             self._current_presentation.elapsed_ms if self._current_presentation is not None else 0
@@ -4005,6 +4303,15 @@ class MainWindow(QMainWindow):
     def _on_detection_partial_loaded(self, dataset: object) -> None:
         if not isinstance(dataset, DetectionDataset) or dataset.pitch_stabilized:
             return
+        if (
+            self._project_loading_active
+            and self._loading_expected_detection_path is not None
+            and Path(dataset.source_path).resolve() == self._loading_expected_detection_path
+            and self.video_canvas.loading_overlay.stage_status("annotation") == LOADING_STAGE_ACTIVE
+        ):
+            self._loading_expected_detection_path = None
+            self._set_loading_stage("annotation", LOADING_STAGE_DONE, "Loaded — stabilizing pitch")
+            self._maybe_finish_project_loading()
         existing = self._detection_dataset
         name = Path(dataset.source_path).name
         if (
@@ -4033,6 +4340,15 @@ class MainWindow(QMainWindow):
     def _on_detection_loaded(self, dataset: object) -> None:
         if not isinstance(dataset, DetectionDataset):
             return
+        if (
+            self._project_loading_active
+            and self._loading_expected_detection_path is not None
+            and Path(dataset.source_path).resolve() == self._loading_expected_detection_path
+            and self.video_canvas.loading_overlay.stage_status("annotation") == LOADING_STAGE_ACTIVE
+        ):
+            self._loading_expected_detection_path = None
+            self._set_loading_stage("annotation", LOADING_STAGE_DONE, "Loaded")
+            self._maybe_finish_project_loading()
         self._apply_detection_dataset(dataset)
         name = Path(dataset.source_path).name
         stats = dataset.stats
@@ -4052,6 +4368,13 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_detection_failed(self, message: str) -> None:
+        if (
+            self._project_loading_active
+            and self.video_canvas.loading_overlay.stage_status("annotation") == LOADING_STAGE_ACTIVE
+        ):
+            self._loading_expected_detection_path = None
+            self._set_loading_stage("annotation", LOADING_STAGE_FAILED, message)
+            self._maybe_finish_project_loading()
         self._refresh_detection_info()
         self.statusBar().showMessage(f"Detection load failed: {message}", 12000)
         self._apply_pending_live_detection()
@@ -4149,6 +4472,66 @@ class MainWindow(QMainWindow):
             self.formation_panel.preferred_aspect_width(),
         )
 
+    def _event_table_max_height(self) -> int:
+        minimum = self.event_table.minimum_panel_height()
+        layout = self.video_column.layout()
+        if layout is None:
+            return minimum
+        spacing = max(0, layout.spacing())
+        controls_height = max(
+            self.hide_events_button.height(),
+            self.sort_by_frame_button.height(),
+            self.reset_event_table_button.height(),
+        )
+        if controls_height <= 0:
+            controls_height = max(
+                self.hide_events_button.sizeHint().height(),
+                self.sort_by_frame_button.sizeHint().height(),
+                self.reset_event_table_button.sizeHint().height(),
+            )
+        reserved = (
+            self.video_canvas.minimumHeight()
+            + self.event_table_resize_handle.height()
+            + controls_height
+            + spacing * 3
+        )
+        return max(minimum, self.video_column.height() - reserved)
+
+    @Slot()
+    def _on_event_table_drag_started(self) -> None:
+        self._event_table_drag_start_height = self.event_table.height()
+        self._event_table_drag_max_height = self._event_table_max_height()
+
+    @Slot(int)
+    def _on_event_table_drag_moved(self, delta_y: int) -> None:
+        if self._event_table_drag_start_height is None:
+            return
+        minimum = self.event_table.minimum_panel_height()
+        maximum = max(minimum, self._event_table_drag_max_height)
+        target = self._event_table_drag_start_height - delta_y
+        target = max(minimum, min(maximum, target))
+        self._event_table_custom_height = target
+        self.event_table.set_panel_height(target)
+
+    @Slot()
+    def _on_event_table_drag_finished(self) -> None:
+        self._event_table_drag_start_height = None
+        if self._event_table_custom_height is None:
+            return
+        maximum = self._event_table_max_height()
+        minimum = self.event_table.minimum_panel_height()
+        target = max(minimum, min(maximum, self._event_table_custom_height))
+        self._event_table_custom_height = target
+        self.event_table.set_panel_height(target)
+
+    @Slot()
+    def _on_reset_event_table_size(self) -> None:
+        self._event_table_custom_height = None
+        self._event_table_drag_start_height = None
+        reference = self.main_splitter.height() or self.height()
+        self.event_table.set_relative_height(reference, ratio=EVENT_TABLE_HEIGHT_RATIO)
+        self.statusBar().showMessage("Event list size reset.", 3000)
+
     def _update_adaptive_sizes(self) -> None:
         window_height = max(self.height(), 1)
         editor_max = min(
@@ -4162,7 +4545,15 @@ class MainWindow(QMainWindow):
             self.event_editor.setMaximumHeight(editor_max)
         splitter_height = self.main_splitter.height()
         if splitter_height > 0:
-            self.event_table.set_relative_height(splitter_height, ratio=EVENT_TABLE_HEIGHT_RATIO)
+            if self._event_table_custom_height is None:
+                self.event_table.set_relative_height(
+                    splitter_height, ratio=EVENT_TABLE_HEIGHT_RATIO
+                )
+            else:
+                minimum = self.event_table.minimum_panel_height()
+                maximum = max(minimum, self._event_table_max_height())
+                target = max(minimum, min(maximum, self._event_table_custom_height))
+                self.event_table.set_panel_height(target)
 
     def _apply_splitter_ratio(self) -> None:
         if not self.editor_toggle_action.isChecked() or not self.right_panel.isVisible():

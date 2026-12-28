@@ -107,12 +107,18 @@ def test_transport_navigation_inputs_jump_to_frame_and_match_time(
         window.open_video_path(str(synthetic_video), half=1)
         qtbot.waitUntil(lambda: window.frame_label.text() == "Frame 0", timeout=5000)
 
+        window.frame_nav_edit.setFocus()
         window.frame_nav_edit.setText("12")
-        window.frame_nav_go_button.click()
+        window.frame_nav_edit.returnPressed.emit()
+        QApplication.processEvents()
+        assert window.focusWidget() is window.video_canvas
         qtbot.waitUntil(lambda: window.frame_label.text() == "Frame 12", timeout=5000)
 
+        window.match_time_nav_edit.setFocus()
         window.match_time_nav_edit.setText("00:01")
         window.match_time_nav_edit.returnPressed.emit()
+        QApplication.processEvents()
+        assert window.focusWidget() is window.video_canvas
         qtbot.waitUntil(lambda: window.frame_label.text() == "Frame 30", timeout=5000)
         assert window.match_time_nav_edit.text() == "00:01"
 

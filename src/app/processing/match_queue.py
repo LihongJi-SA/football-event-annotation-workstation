@@ -233,13 +233,17 @@ def latest_annotated_event_frames(project_root: str | Path) -> dict[int, int]:
         if project_row is not None:
             rows = connection.execute(
                 "SELECT half, MAX(frame_index) AS max_frame FROM events "
-                "WHERE project_id = ? AND frame_index IS NOT NULL GROUP BY half",
+                "WHERE project_id = ? AND frame_index IS NOT NULL "
+                "AND lower(trim(event_type)) NOT IN ('substitution', 'sub') "
+                "GROUP BY half",
                 (int(project_row[0]),),
             ).fetchall()
         else:
             rows = connection.execute(
                 "SELECT half, MAX(frame_index) AS max_frame FROM events "
-                "WHERE frame_index IS NOT NULL GROUP BY half"
+                "WHERE frame_index IS NOT NULL "
+                "AND lower(trim(event_type)) NOT IN ('substitution', 'sub') "
+                "GROUP BY half"
             ).fetchall()
     except sqlite3.Error:
         return {}
