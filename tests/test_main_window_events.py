@@ -2090,3 +2090,69 @@ def test_event_table_resize_handle_and_reset_size(
         window.main_splitter.height(), ratio=EVENT_TABLE_HEIGHT_RATIO
     )
     assert "Event list size reset." in window.statusBar().currentMessage()
+
+
+def test_editor_cycle_shortcuts_change_event_type_team_and_score(
+    qtbot, app_window: MainWindow, tmp_path: Path
+) -> None:
+    window = app_window
+    open_project(qtbot, window, tmp_path / "cycle.sqlite", "Cycle Test")
+    editor = window.event_editor
+    overlay = window.detection_overlay
+    window.activateWindow()
+    overlay.setFocus(Qt.FocusReason.OtherFocusReason)
+    QApplication.processEvents()
+
+    type_combo = editor.event_type_combo
+    types = [type_combo.itemData(index) for index in range(type_combo.count())]
+    start_index = type_combo.currentIndex()
+    assert editor.current_event_type() == types[start_index]
+
+    QTest.keyClick(overlay, Qt.Key.Key_Z)
+    QApplication.processEvents()
+    next_index = (start_index + 1) % len(types)
+    assert type_combo.currentIndex() == next_index
+    assert editor.current_event_type() == types[next_index]
+    assert editor.current_record().event_type == types[next_index]
+
+    team_combo = editor.field_widget("team")
+    assert isinstance(team_combo, QComboBox)
+    assert editor.current_record().team is None
+    QTest.keyClick(overlay, Qt.Key.Key_X)
+    QApplication.processEvents()
+    assert team_combo.currentData() == 1
+    assert editor.current_record().team == 1
+    QTest.keyClick(team_combo, Qt.Key.Key_X)
+    QApplication.processEvents()
+    assert team_combo.currentData() == 2
+    assert editor.current_record().team == 2
+    QTest.keyClick(team_combo, Qt.Key.Key_X, Qt.KeyboardModifier.ControlModifier)
+    QApplication.processEvents()
+    assert team_combo.currentData() == 2
+
+    score_combo = editor.field_widget("score")
+    assert isinstance(score_combo, QComboBox)
+    assert score_combo.currentData() == 1
+    QTest.keyClick(overlay, Qt.Key.Key_C)
+    QApplication.processEvents()
+    assert score_combo.currentData() == 0
+    assert editor.current_record().score == 0
+    QTest.keyClick(score_combo, Qt.Key.Key_C)
+    QApplication.processEvents()
+    assert score_combo.currentData() == 1
+    assert editor.current_record().score == 1
+
+    from_edit = editor.field_widget("from")
+    assert isinstance(from_edit, QLineEdit)
+    from_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+    QApplication.processEvents()
+    QTest.keyClick(from_edit, Qt.Key.Key_C)
+    QApplication.processEvents()
+    assert from_edit.text() == ""
+    assert score_combo.currentData() == 0
+    assert editor.current_record().score == 0
+
+    QTest.keyClick(type_combo, Qt.Key.Key_Z)
+    QApplication.processEvents()
+    assert type_combo.currentIndex() == (next_index + 1) % len(types)
+    assert editor.current_event_type() == types[(next_index + 1) % len(types)]

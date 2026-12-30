@@ -867,6 +867,45 @@ def test_content_status_and_legacy_suffixed_folders_are_not_renamed(tmp_path: Pa
     assert not any(path.name.endswith("=1") for path in library.iterdir() if path != legacy)
 
 
+def test_partial_manifest_with_canonical_annotations_remains_resumable(
+    qtbot, tmp_path: Path
+) -> None:
+    library = tmp_path / "library"
+    partial = create_structured_match(library, "第1轮-甲-乙")
+    write_manifest(
+        partial,
+        {
+            "first_half": ["completed", "completed"],
+            "second_half": ["completed", "pending"],
+        },
+    )
+    write_canonical_annotations(partial)
+    matches = {match.folder_name: match for match in scan_match_folders(library)}
+    assert match_progress_percent(matches[partial.name]) == pytest.approx(75.0)
+    assert is_match_folder_completed(matches[partial.name]) is False
+    controller = FakeProcessingController()
+    manager = MatchQueueManager(
+        controller,
+        config_factory=lambda: SimpleNamespace(sampling_fps=30, clip_seconds=30.0),
+    )
+    dialog = MatchQueueDialog(manager, library)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    try:
+        button = dialog.table.cellWidget(0, ACTION_COLUMN)
+        assert button.text() == "Start"
+        assert button.isEnabled() is True
+        assert "#16a34a" in button.styleSheet()
+        button.click()
+        qtbot.waitUntil(lambda: bool(controller.start_calls), timeout=3000)
+        assert controller.start_calls[0][0] == partial.name
+        assert dialog.table.cellWidget(0, ACTION_COLUMN).text() == "Pause"
+    finally:
+        dialog.close()
+        manager.shutdown()
+        QApplication.processEvents()
+
+
 def test_match_queue_dialog_refreshes_content_status_without_renaming(
     qtbot, tmp_path: Path
 ) -> None:

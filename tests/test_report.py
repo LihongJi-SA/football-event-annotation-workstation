@@ -26,6 +26,7 @@ from app.report.report_service import (
     STATUS_OK,
     ReportCommand,
     copy_named_report,
+    plan_for_focus_teams,
     plan_summary,
     prepare_report_inputs,
     report_commands,
@@ -815,25 +816,114 @@ def test_report_dialog_team_selection_limits_required_lineups(
     write_shot_json(root)
     dialog = ReportDialog(root)
     qtbot.addWidget(dialog)
-    assert dialog.team_combo.itemText(0) == "Both teams"
-    assert dialog.team_combo.itemText(1) == "Home"
-    assert dialog.team_combo.itemText(2) == "Away"
+    assert dialog.team_actions["both"].text() == "Both teams"
+    assert dialog.team_actions["1"].text() == "Home"
+    assert dialog.team_actions["2"].text() == "Away"
+    assert dialog.team_actions["both"].isChecked() is True
+    assert dialog.team_actions["1"].isChecked() is False
+    assert dialog.team_actions["2"].isChecked() is False
+    assert dialog.team_button.text() == "Both teams"
+    assert dialog.selected_targets == ("both",)
     assert dialog.plan is not None and dialog.plan.ready is False
     assert "formation lineup for team 2 is empty" in items_by_key(dialog.plan)["config"].detail
-    dialog.team_combo.setCurrentIndex(1)
+    dialog.team_actions["both"].setChecked(False)
     QApplication.processEvents()
+    assert dialog.selected_targets == ("both",)
+    assert dialog.team_actions["both"].isChecked() is True
+    dialog.team_actions["1"].setChecked(True)
+    QApplication.processEvents()
+    assert dialog.selected_targets == ("both", "1")
+    assert dialog.plan is not None and dialog.plan.ready is False
+    assert [plan.focus_teams for plan in dialog.plans] == [("1", "2"), ("1",)]
+    dialog.team_actions["both"].setChecked(False)
+    QApplication.processEvents()
+    assert dialog.selected_targets == ("1",)
     assert dialog.plan is not None and dialog.plan.ready is True
     assert dialog.plan.focus_teams == ("1",)
+    assert dialog.team_button.text() == "Home"
     assert dialog.generate_button.isEnabled() is True
-    dialog.team_combo.setCurrentIndex(2)
+    assert [plan.focus_teams for plan in dialog.plans] == [("1",)]
+    dialog.team_actions["1"].setChecked(False)
     QApplication.processEvents()
+    assert dialog.selected_targets == ("1",)
+    assert dialog.team_actions["1"].isChecked() is True
+    dialog.team_actions["2"].setChecked(True)
+    QApplication.processEvents()
+    assert dialog.selected_targets == ("1", "2")
     assert dialog.plan is not None and dialog.plan.ready is False
-    assert dialog.plan.focus_teams == ("2",)
-    dialog.team_combo.setCurrentIndex(0)
+    assert dialog.plan.focus_teams == ("1", "2")
+    assert dialog.team_button.text() == "Home, Away"
+    assert [plan.focus_teams for plan in dialog.plans] == [("1",), ("2",)]
+    assert [plan.report_dir.name for plan in dialog.plans] == ["Home", "Away"]
+    dialog.team_actions["both"].setChecked(True)
     QApplication.processEvents()
-    assert dialog.plan is not None and dialog.plan.focus_teams == ("1", "2")
+    assert dialog.selected_targets == ("both", "1", "2")
+    assert dialog.team_button.text() == "Both teams, Home, Away"
+    assert [plan.focus_teams for plan in dialog.plans] == [("1", "2"), ("1",), ("2",)]
+    assert [plan.report_dir.name for plan in dialog.plans] == ["Home-Away", "Home", "Away"]
+    dialog.set_selected_targets(("2",))
+    QApplication.processEvents()
+    assert dialog.selected_targets == ("2",)
+    assert dialog.plan is not None and dialog.plan.focus_teams == ("2",)
+    assert dialog.plan.ready is False
+    assert dialog.team_button.text() == "Away"
     dialog.close()
     QApplication.processEvents()
+
+
+def test_report_run_thread_generates_all_selected_reports_in_one_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qtbot
+) -> None:
+    root = make_structured_project(tmp_path / "match")
+    base_plan = scan_report_plan(root, xelatex_path="")
+    plans = [
+        base_plan,
+        plan_for_focus_teams(base_plan, ("1",)),
+        plan_for_focus_teams(base_plan, ("2",)),
+    ]
+    code = (
+        "import os, pathlib, sys; "
+        "p = pathlib.Path(sys.argv[1]); p.mkdir(parents=True, exist_ok=True); "
+        "(p / 'report.tex').write_text(os.environ.get('FOOTBALL_REPORT_FOCUS_TEAM', ''), "
+        "encoding='utf-8'); "
+        "print('focus=' + os.environ.get('FOOTBALL_REPORT_FOCUS_TEAM', ''))"
+    )
+    monkeypatch.setattr(
+        "app.ui.report_dialog.report_commands",
+        lambda plan, python_executable=None: [
+            ReportCommand("Fake report step", (sys.executable, "-c", code, str(plan.report_dir)))
+        ],
+    )
+    thread = ReportRunThread(plans, python_executable="python-test")
+    lines: list[str] = []
+    progress: list[int] = []
+    thread.outputLine.connect(lines.append)
+    thread.progressChanged.connect(progress.append)
+    thread.start()
+    with qtbot.waitSignal(thread.runFinished, timeout=15000) as blocker:
+        pass
+    assert blocker.args[0] is True
+    output_dir = root.resolve() / "output" / "report"
+    assert sorted(path.name for path in output_dir.iterdir()) == sorted(
+        [
+            "Home-Away",
+            "Home",
+            "Away",
+            "match-Home-Away-两队报告.tex",
+            "match-Home-Away-Home报告.tex",
+            "match-Home-Away-Away报告.tex",
+        ]
+    )
+    assert (output_dir / "Home-Away" / "report.tex").read_text(encoding="utf-8") == "1,2"
+    assert (output_dir / "Home" / "report.tex").read_text(encoding="utf-8") == "1"
+    assert (output_dir / "Away" / "report.tex").read_text(encoding="utf-8") == "2"
+    assert any("focus=1,2" in line for line in lines)
+    assert any("focus=1" in line for line in lines)
+    assert any("focus=2" in line for line in lines)
+    assert progress[0] == 0
+    assert progress[-1] == 100
+    for stem in ("两队报告", "Home报告", "Away报告"):
+        assert f"match-Home-Away-{stem}.tex" in blocker.args[1]
 
 
 def test_report_output_stem_uses_round_home_away_and_selection(tmp_path: Path) -> None:

@@ -1020,6 +1020,29 @@ def _resolved_team_labels(plan: ReportPlan) -> tuple[str, str, str]:
     return _resolve_team_names(root_name, dict(plan.team_names))
 
 
+def plan_for_focus_teams(plan: ReportPlan, focus_teams: Sequence[str]) -> ReportPlan:
+    values = tuple(str(team).strip() for team in focus_teams if str(team).strip())
+    root = plan.project_root
+    base_report_dir = (root or Path()) / REPORT_OUTPUT_DIRNAME / REPORT_SUBDIR
+    root_name = root.name if root is not None else ""
+    _round_text, home, away = _resolve_team_names(root_name, dict(plan.team_names))
+    report_dir = report_target_dir(base_report_dir, values, home, away)
+    return ReportPlan(
+        project_root=plan.project_root,
+        events_csv=plan.events_csv,
+        shots_path=plan.shots_path,
+        config_path=plan.config_path,
+        report_dir=report_dir,
+        tex_path=report_dir / REPORT_TEX_NAME,
+        pdf_path=report_dir / REPORT_PDF_NAME,
+        zip_path=report_dir / REPORT_ZIP_NAME,
+        items=plan.items,
+        xelatex_path=plan.xelatex_path,
+        focus_teams=values,
+        team_names=plan.team_names,
+    )
+
+
 def report_target_dir(
     base_report_dir: Path,
     focus_teams: Sequence[str],

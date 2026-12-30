@@ -487,3 +487,67 @@ def test_extending_detection_file_keeps_prefix_stabilization_unchanged(tmp_path:
         extended_frame.homography.image_to_pitch,
     )
     assert np.allclose(prefix_frame.pitch, extended_frame.pitch, equal_nan=True)
+
+
+def test_supplied_homography_bypasses_legacy_stabilization(tmp_path: Path) -> None:
+    matrix = np.array([[0.1, 0.0, 5.0], [0.0, 0.1, 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    frames = {
+        0: reference_frame(
+            {"Player": {"1": detection_entry(80.0, 40.0, 120.0, 140.0, pitch=(1.0, 1.0))}},
+            keypoints={},
+            homography=matrix.reshape(-1).tolist(),
+        ),
+        1: reference_frame(
+            {
+                "Player": {
+                    "1": detection_entry(
+                        180.0, 40.0, 220.0, 240.0, pitch=None, bottom_center=(200.0, 240.0)
+                    )
+                }
+            },
+            keypoints={},
+            homography=matrix.reshape(-1).tolist(),
+        ),
+    }
+    json_path, _ = write_detection_file(tmp_path, frames)
+
+    dataset = load_reference_detections(json_path)
+    index = DetectionIndex(dataset, native_fps=30.0, frame_count=2)
+    first = index.frame(0)
+    second = index.frame(1)
+    assert first is not None and second is not None
+    assert first.homography is not None and second.homography is not None
+    assert first.detections[0].pitch_coordinates == pytest.approx((15.0, 16.0), abs=1e-4)
+    assert second.detections[0].pitch_coordinates == pytest.approx((25.0, 26.0), abs=1e-4)
+
+
+def test_supplied_null_homography_keeps_raw_pitch_fallback(tmp_path: Path) -> None:
+    frames = {
+        0: reference_frame(
+            {"Player": {"1": detection_entry(100.0, 200.0, 140.0, 300.0, pitch=(52.4, 31.8))}},
+            keypoints={},
+            homography=None,
+        )
+    }
+    json_path, _ = write_detection_file(tmp_path, frames)
+    dataset = load_reference_detections(json_path)
+    frame = DetectionIndex(dataset, native_fps=30.0, frame_count=1).frame(0)
+    assert frame is not None
+    assert frame.homography is None
+    assert frame.detections[0].pitch_coordinates == pytest.approx((52.4, 31.8))
+
+
+def test_supplied_homography_validates_malformed_values(tmp_path: Path) -> None:
+    frames = {
+        0: reference_frame(
+            {"Player": {"1": detection_entry(100.0, 200.0, 140.0, 300.0, pitch=(52.4, 31.8))}},
+            keypoints={},
+            homography=[1.0, 2.0, 3.0],
+        )
+    }
+    json_path, _ = write_detection_file(tmp_path, frames)
+    dataset = load_reference_detections(json_path)
+    frame = DetectionIndex(dataset, native_fps=30.0, frame_count=1).frame(0)
+    assert frame is not None
+    assert frame.homography is None
+    assert frame.detections[0].pitch_coordinates == pytest.approx((52.4, 31.8))

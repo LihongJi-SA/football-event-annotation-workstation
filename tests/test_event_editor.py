@@ -1717,3 +1717,54 @@ def test_editor_combo_popup_blocks_keyboard_and_wheel_but_not_mouse(qtbot) -> No
         if team_combo.view().window().isVisible():
             team_combo.hidePopup()
         QApplication.processEvents()
+
+
+def test_cycle_event_type_and_field_values_wrap_and_skip_empty(qtbot) -> None:
+    editor = make_editor(qtbot)
+    type_combo = editor.event_type_combo
+    types = [type_combo.itemData(index) for index in range(type_combo.count())]
+    start_index = type_combo.currentIndex()
+    for step in range(1, len(types) + 1):
+        assert editor.cycle_event_type() is True
+        expected_index = (start_index + step) % len(types)
+        assert type_combo.currentIndex() == expected_index
+        assert editor.current_event_type() == types[expected_index]
+        assert editor.current_record().event_type == types[expected_index]
+    assert type_combo.currentIndex() == start_index
+
+    team_combo = editor.field_widget("team")
+    assert isinstance(team_combo, QComboBox)
+    assert team_combo.currentData() is None
+    assert editor.cycle_field_value("team") is True
+    assert team_combo.currentData() == 1
+    assert editor.current_record().team == 1
+    assert editor.cycle_field_value("team") is True
+    assert team_combo.currentData() == 2
+    assert editor.current_record().team == 2
+    assert editor.cycle_field_value("team") is True
+    assert team_combo.currentData() == 1
+    assert editor.current_record().team == 1
+
+    score_combo = editor.field_widget("score")
+    assert isinstance(score_combo, QComboBox)
+    assert score_combo.currentData() == 1
+    assert editor.cycle_field_value("score") is True
+    assert score_combo.currentData() == 0
+    assert editor.current_record().score == 0
+    assert editor.cycle_field_value("score") is True
+    assert score_combo.currentData() == 1
+    assert editor.current_record().score == 1
+    assert editor.cycle_field_value("missing") is False
+
+    type_combo.setCurrentIndex(type_combo.findData("corner"))
+    assert editor.field_widget("score") is None
+    assert editor.cycle_field_value("score") is False
+    assert editor.cycle_field_value("team") is True
+
+    editor.set_busy(True)
+    assert editor.cycle_event_type() is False
+    assert editor.cycle_field_value("team") is False
+    editor.set_busy(False)
+    editor.set_project_enabled(False)
+    assert editor.cycle_event_type() is False
+    assert editor.cycle_field_value("team") is False

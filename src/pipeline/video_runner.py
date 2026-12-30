@@ -1,5 +1,7 @@
 import json
 
+import numpy as np
+
 from . import video_io
 from .annotated_video import render_annotated_video
 from .coordinate_model import CoordinateModel
@@ -7,7 +9,7 @@ from .postprocessing.processor import Processor
 from .video_files import output_paths
 
 
-def process_video(video_path, args, model: CoordinateModel):
+def process_video(video_path, args, model: CoordinateModel, initial_homography=None):
     annotated_path, json_dir, json_prefix = output_paths(video_path, args.output_dir)
 
     frames, fps = video_io.read_video(str(video_path), args.fps)
@@ -19,7 +21,20 @@ def process_video(video_path, args, model: CoordinateModel):
         num_keypoint_detection=3,
         calibration=True,
         tracking=not args.no_tracking,
+        initial_homography=initial_homography,
     )
+    model.last_calibration = None
+    if coordinates:
+        last_key = max(coordinates)
+        last_values = coordinates[last_key].get("Homography")
+        if last_values is not None:
+            flip = np.array(
+                [[1.0, 0.0, 0.0], [0.0, -1.0, 68.0], [0.0, 0.0, 1.0]], dtype=np.float64
+            )
+            matrix = flip @ np.asarray(last_values, dtype=np.float64).reshape(3, 3)
+            scale = float(np.max(np.abs(matrix)))
+            if np.isfinite(matrix).all() and scale > 1e-12:
+                model.last_calibration = matrix / scale
 
     print("Processing Data")
 

@@ -2082,11 +2082,16 @@ def process_live_project(
         worker_count = _phase_worker_limit(
             phase_clips, prepared_halves, video_sizes, requested_workers
         )
-        shards = [
-            phase_clips[index::worker_count]
-            for index in range(worker_count)
-            if phase_clips[index::worker_count]
-        ]
+        shard_size = len(phase_clips) // worker_count
+        remainder = len(phase_clips) % worker_count
+        shards = []
+        shard_start = 0
+        for shard_index in range(worker_count):
+            size = shard_size + (1 if shard_index < remainder else 0)
+            if size <= 0:
+                continue
+            shards.append(phase_clips[shard_start : shard_start + size])
+            shard_start += size
         for _half, clip in phase_clips:
             remove_clip_outputs(root, str(clip["stem"]))
         cpu_limit = pipeline_cpu_limit_percent()

@@ -707,7 +707,7 @@ def all_actions_figure(name: str, slug: str) -> str:
                     f"{name} medium-high xT pass and dribble start heatmap",
                 ),
                 tr(
-                    "中高 xT 传球与盘带起点热点图（正 xT 增益为队内前 25%；白点为起点，暗红点为高 xT 起点）",
+                    "中高预期威胁传球与盘带起点热点图（正预期威胁增益为队内前 25%；白点为起点，暗红点为高预期威胁起点）",
                     "Start-point heatmap of passes and dribbles with medium-high xT "
                     "(positive xT gain in the team's top 25%; white dots are starts, "
                     "dark-red dots are high-xT starts)",
@@ -740,6 +740,89 @@ def _shots_cell(shots: str, goals: str) -> str:
     return f"{shot_count}({goal_count})" if goal_count > 0 else str(shot_count)
 
 
+def _signed_progression_distance(row: dict[str, str]) -> str:
+    raw = row.get("prog_distance")
+    if raw not in (None, ""):
+        value = float(raw)
+    else:
+        dx = float(row.get("prog_dx") or 0.0)
+        dy = float(row.get("prog_dy") or 0.0)
+        magnitude = math.hypot(dx, dy)
+        value = magnitude if dx >= 0.0 else -magnitude
+    if abs(value) < 0.05:
+        value = 0.0
+    return f"{value:+.1f}"
+
+
+def _success_rate(success: str, total: str) -> float:
+    success_count, total_count = _outcome_counts(success, total)
+    return success_count / total_count if total_count > 0 else 0.0
+
+
+def _average_success_rate(row: dict[str, str]) -> float:
+    pass_rate = _success_rate(
+        row.get("pass_success", row.get("passed", "0")),
+        row.get("pass_total", row.get("passed", "0")),
+    )
+    dribble_rate = _success_rate(
+        row.get("dribble_success", row.get("dribbles", "0")),
+        row.get("dribble_total", row.get("dribbles", "0")),
+    )
+    return (pass_rate + dribble_rate) / 2.0
+
+
+def _total_actions(row: dict[str, str]) -> int:
+    _, pass_total = _outcome_counts(
+        row.get("pass_success", row.get("passed", "0")),
+        row.get("pass_total", row.get("passed", "0")),
+    )
+    _, dribble_total = _outcome_counts(
+        row.get("dribble_success", row.get("dribbles", "0")),
+        row.get("dribble_total", row.get("dribbles", "0")),
+    )
+    return pass_total + dribble_total
+
+
+def player_stats_table(team: str) -> str:
+    rows = sorted(
+        _table_rows(
+            team,
+            read_rows(ARTIFACT_DIR / f"xt_accumulation_{team_slug(team)}.csv"),
+        ),
+        key=lambda row: (_average_success_rate(row), _total_actions(row)),
+        reverse=True,
+    )
+    lines = [
+        "| "
+        + tr(
+            "球员 | 传球 | 传球<br>成功率 "
+            "| 盘带 | 盘带<br>成功率 | 射门<br>次数 "
+            "| 预期射门<br>累计值",
+            "Player | Passes | Pass<br>success rate "
+            "| Dribbles | Dribble<br>success rate "
+            "| Shots | Accumulated<br>expected goals",
+        )
+        + " |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for row in rows:
+        pass_success = row.get("pass_success", row.get("passed", "0"))
+        pass_total = row.get("pass_total", row.get("passed", "0"))
+        dribble_success = row.get("dribble_success", row.get("dribbles", "0"))
+        dribble_total = row.get("dribble_total", row.get("dribbles", "0"))
+        shots = int(round(float(row.get("shots", "0") or 0)))
+        lines.append(
+            f"| {player_label(team, row['player'])} "
+            f"| {_outcome_ratio(pass_success, pass_total)} "
+            f"| {_outcome_rate(pass_success, pass_total)} "
+            f"| {_outcome_ratio(dribble_success, dribble_total)} "
+            f"| {_outcome_rate(dribble_success, dribble_total)} "
+            f"| {shots} "
+            f"| {float(row['xg']):.3f} |"
+        )
+    return "\n".join(lines)
+
+
 def xt_table(team: str) -> str:
     rows = _table_rows(
         team,
@@ -748,28 +831,25 @@ def xt_table(team: str) -> str:
     lines = [
         "| "
         + tr(
-            "球员 | 传球 | 传球<br>成功率 | 带球 | 带球<br>成功率 | 射门 | xG "
-            "| 传球<br>xT | 带球<br>xT | xT<br>合计",
-            "Player | Passes | Pass<br>success | Dribbles | Dribble<br>success "
-            "| Shots | xG | Pass xT | Dribble xT | Total xT",
+            "球员 | 传球<br>成功数 | 带球<br>成功数 | 平均推进<br>距离 "
+            "| 传球<br>预期威胁 | 带球<br>预期威胁 | 预期威胁<br>合计",
+            "Player | Successful<br>passes | Successful<br>dribbles "
+            "| Avg. progression<br>distance | Pass<br>expected threat "
+            "| Dribble<br>expected threat | Total<br>expected threat",
         )
         + " |",
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         pass_success = row.get("pass_success", row.get("passed", "0"))
-        pass_total = row.get("pass_total", row.get("passed", "0"))
         dribble_success = row.get("dribble_success", row.get("dribbles", "0"))
-        dribble_total = row.get("dribble_total", row.get("dribbles", "0"))
         lines.append(
             f"| {player_label(team, row['player'])} "
-            f"| {_outcome_ratio(pass_success, pass_total)} "
-            f"| {_outcome_rate(pass_success, pass_total)} "
-            f"| {_outcome_ratio(dribble_success, dribble_total)} "
-            f"| {_outcome_rate(dribble_success, dribble_total)} "
-            f"| {_shots_cell(row.get('shots', '0'), row.get('goals', '0'))} "
-            f"| {float(row['xg']):.3f} "
-            f"| {float(row['xt_pass']):.3f} | {float(row['xt_dribble']):.3f} "
+            f"| {int(round(float(pass_success or 0)))} "
+            f"| {int(round(float(dribble_success or 0)))} "
+            f"| {_signed_progression_distance(row)} "
+            f"| {float(row['xt_pass']):.3f} "
+            f"| {float(row['xt_dribble']):.3f} "
             f"| {float(row['xt_out_total']):.3f} |"
         )
     return "\n".join(lines)
@@ -882,7 +962,7 @@ def network_table(team: str) -> str:
             "Pass-count network: edge weight is the number of passes between the two players.",
         )
         xt_caption = tr(
-            "预期威胁网络：边权重为每次传球带来的预期威胁（xT）增量之和。",
+            "预期威胁网络：边权重为每次传球带来的预期威胁增量之和。",
             "Threat network: edge weight is the sum of the xThreat (xT) added by each pass.",
         )
         lines.append(
@@ -2122,8 +2202,11 @@ def report_markdown(events_path: Path, pitch_path: Path) -> str:
     network_sections = team_sections(
         lambda team: network_table(team), "2.5"
     )
+    basic_sections = team_sections(
+        lambda team: player_stats_table(team), "3.1"
+    )
     importance_sections = team_sections(
-        lambda team: importance_layout(team), "3.1"
+        lambda team: importance_layout(team), "3.2"
     )
     xt_sections = team_sections(
         lambda team: xt_table(team)
@@ -2133,10 +2216,10 @@ def report_markdown(events_path: Path, pitch_path: Path) -> str:
             PLAYER_XT_WIDTH,
             f"{names[team]} xThreat distribution",
         ),
-        "3.2",
+        "3.3",
     )
     scatter_sections = team_sections(
-        lambda team: scatter_row(team), "3.3"
+        lambda team: scatter_row(team), "3.4"
     )
 
     appendix_tables = ("\n\n" + PAGE_BREAK + "\n\n").join(
@@ -2188,17 +2271,21 @@ def report_markdown(events_path: Path, pitch_path: Path) -> str:
 
 # 3. {tr("球员表现分析", "Player performance")}
 
-## 3.1 {tr("传球重要性", "Passing importance")}
+## 3.1 {tr("个人数据统计", "Individual statistics")}
+
+{basic_sections}
+
+## 3.2 {tr("传球重要性", "Passing importance")}
 
 {tr("传球重要性数值越高，那么球员在球队传球运转中起到更加重要的核心作用，球员通过传球所连接其他球员的作用也更加明显。此节仅包含出球的重要性，不涉及接球。", "The higher a player's passing importance, the more central their role in the team's passing circulation, and the clearer the part they play in linking other players through passing. This section covers outgoing passes only, not receptions.")}
 
 {importance_sections}
 
-## 3.2 {tr("预期威胁累积", "xThreat accumulation")}
+## 3.3 {tr("预期威胁累积", "xThreat accumulation")}
 
 {xt_sections}
 
-## 3.3 {tr("接球预期威胁与出球预期威胁、接球预期威胁与预期进球", "Receiving xT vs giving xT, receiving xT vs xG")}
+## 3.4 {tr("接球预期威胁与出球预期威胁、接球预期威胁与预期进球", "Receiving xT vs giving xT, receiving xT vs xG")}
 
 {tr("上图为球员的累积预期进球数值（横轴）与接球预期威胁（纵轴）的散点比较图，旨在分析比较球员在获得队友的支持以获得较大预期威胁的情况下对于进球的贡献程度，或可理解为得分转换能力强弱。虚线表示去除点球的预期进球（一般为0.75左右）后球员的运动战的累计预期进球。", "The upper chart compares each player's accumulated xG (horizontal axis) with their receiving xThreat (vertical axis). It examines how much a player contributes to goals when the support of teammates gives them a higher expected threat, or in other words how well they convert chances into goals. The dashed line marks accumulated open-play xG with penalties removed (usually around 0.75).")}
 

@@ -179,6 +179,58 @@ def _parse_pair(value: Any) -> tuple[float, float] | None:
     return (x, y)
 
 
+def _parse_homography(value: Any) -> np.ndarray | None:
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 9:
+        return None
+    numbers = [_finite_number(item) for item in value]
+    if any(item is None for item in numbers):
+        return None
+    matrix = np.asarray(numbers, dtype=np.float64).reshape(3, 3)
+    if not np.isfinite(matrix).all():
+        return None
+    scale = float(np.max(np.abs(matrix)))
+    if scale <= 1e-12:
+        return None
+    matrix = matrix / scale
+    try:
+        inverse = np.linalg.inv(matrix)
+    except np.linalg.LinAlgError:
+        return None
+    if not np.isfinite(inverse).all():
+        return None
+    return matrix
+
+
+def _supplied_homography(matrix: np.ndarray | None, keypoint_count: int) -> PitchHomography | None:
+    if matrix is None:
+        return None
+    image_to_pitch = np.array(matrix, dtype=np.float64, copy=True)
+    try:
+        pitch_to_image = np.linalg.inv(image_to_pitch)
+    except np.linalg.LinAlgError:
+        return None
+    scale = float(np.max(np.abs(pitch_to_image)))
+    if not math.isfinite(scale) or scale <= 1e-12:
+        return None
+    pitch_to_image = pitch_to_image / scale
+    if not np.isfinite(pitch_to_image).all():
+        return None
+    denominator = float(
+        pitch_to_image[2, 0] * 52.5 + pitch_to_image[2, 1] * 34.0 + pitch_to_image[2, 2]
+    )
+    front_sign = 1 if denominator >= 0.0 else -1
+    image_to_pitch.setflags(write=False)
+    pitch_to_image.setflags(write=False)
+    return PitchHomography(
+        image_to_pitch=image_to_pitch,
+        pitch_to_image=pitch_to_image,
+        keypoint_count=int(keypoint_count),
+        front_sign=front_sign,
+    )
+
+
 def _parse_pitch(value: Any) -> tuple[tuple[float, float] | None, bool]:
     if value is None:
         return (None, False)
@@ -449,6 +501,7 @@ def load_reference_detections(
         total_detections += n
         raw_keypoints = frame_obj.get("Keypoints")
 
+        has_homography = isinstance(frame_obj, dict) and "Homography" in frame_obj
         parsed[sample_index] = {
             "time_text": time_text,
             "kinds": tuple(kinds),
@@ -462,6 +515,10 @@ def load_reference_detections(
             "keypoint_points": tuple(keypoint_image_points(raw_keypoints)),
             "probes": probes,
             "player_pairs": player_pairs,
+            "has_homography": has_homography,
+            "homography": _parse_homography(frame_obj.get("Homography"))
+            if has_homography
+            else None,
         }
 
     if invalid_frame_keys:
@@ -565,20 +622,28 @@ def load_reference_detections(
     if should_cancel is not None and should_cancel():
         raise DetectionLoadCancelled()
 
-    stabilizer = PitchStabilizer(detection_fps=fps)
     homographies: dict[int, PitchHomography | None] = {}
-    for position, sample_index in enumerate(sorted_keys):
-        if should_cancel is not None and position % 128 == 0 and should_cancel():
-            raise DetectionLoadCancelled()
-        frame = parsed[sample_index]
-        homographies[sample_index] = stabilizer.update(
-            sample_index,
-            keypoints=frame["keypoints"],
-            probes=frame["probes"],
-            player_pairs=frame["player_pairs"],
-            keypoint_points=frame["keypoint_points"],
-        )
-    homographies.update(stabilizer.backfilled())
+    supplied = any(parsed[index]["has_homography"] for index in sorted_keys)
+    if supplied:
+        for sample_index in sorted_keys:
+            frame = parsed[sample_index]
+            homographies[sample_index] = _supplied_homography(
+                frame["homography"], len(frame["keypoint_points"])
+            )
+    else:
+        stabilizer = PitchStabilizer(detection_fps=fps)
+        for position, sample_index in enumerate(sorted_keys):
+            if should_cancel is not None and position % 128 == 0 and should_cancel():
+                raise DetectionLoadCancelled()
+            frame = parsed[sample_index]
+            homographies[sample_index] = stabilizer.update(
+                sample_index,
+                keypoints=frame["keypoints"],
+                probes=frame["probes"],
+                player_pairs=frame["player_pairs"],
+                keypoint_points=frame["keypoint_points"],
+            )
+        homographies.update(stabilizer.backfilled())
 
     frames: dict[int, StoredFrame] = {}
     for sample_index in sorted_keys:

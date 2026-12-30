@@ -35,19 +35,26 @@ def detection_entry(
     return entry
 
 
+_UNSET = object()
+
+
 def reference_frame(
     coordinates: dict[str, dict[str, Any]] | None = None,
     *,
     time: str = "00:00",
     keypoints: dict[str, Any] | None = None,
     boundaries: list[Any] | None = None,
+    homography: Any = _UNSET,
 ) -> dict[str, Any]:
-    return {
+    frame: dict[str, Any] = {
         "Coordinates": coordinates if coordinates is not None else {},
         "Time": time,
         "Keypoints": keypoints if keypoints is not None else {},
         "Boundaries": boundaries if boundaries is not None else [None, None, None, None],
     }
+    if homography is not _UNSET:
+        frame["Homography"] = homography
+    return frame
 
 
 def write_detection_file(

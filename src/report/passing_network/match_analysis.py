@@ -1127,10 +1127,10 @@ def draw_all_actions_figure(
         )
 
     handles = [
-        Line2D([0], [0], color=PASS_LOW, lw=2.0, label=tr("传球·低 xT", "Pass · low xT")),
-        Line2D([0], [0], color=PASS_HIGH, lw=2.0, label=tr("传球·高 xT", "Pass · high xT")),
-        Line2D([0], [0], color=DRIBBLE_LOW, lw=2.0, label=tr("盘带·低 xT", "Dribble · low xT")),
-        Line2D([0], [0], color=DRIBBLE_HIGH, lw=2.0, label=tr("盘带·高 xT", "Dribble · high xT")),
+        Line2D([0], [0], color=PASS_LOW, lw=2.0, label=tr("传球·低预期威胁", "Pass · low xT")),
+        Line2D([0], [0], color=PASS_HIGH, lw=2.0, label=tr("传球·高预期威胁", "Pass · high xT")),
+        Line2D([0], [0], color=DRIBBLE_LOW, lw=2.0, label=tr("盘带·低预期威胁", "Dribble · low xT")),
+        Line2D([0], [0], color=DRIBBLE_HIGH, lw=2.0, label=tr("盘带·高预期威胁", "Dribble · high xT")),
     ]
     ax.legend(
         handles=handles,
@@ -1313,6 +1313,7 @@ def draw_player_xt_figure(
     xt_values: Dict[str, float],
     path: Path,
     dpi: int,
+    vectors: Optional[Dict[str, Tuple[float, float]]] = None,
 ) -> bool:
     players = [
         (player, value)
@@ -1380,6 +1381,25 @@ def draw_player_xt_figure(
             fontweight="bold",
             zorder=7,
             clip_on=False,
+        )
+    for node in nodes:
+        dx, dy = (vectors or {}).get(node["label"], (0.0, 0.0))
+        if math.hypot(dx, dy) < 0.05:
+            continue
+        ax.add_patch(
+            FancyArrowPatch(
+                (node["x"], node["y"]),
+                (node["x"] + dx, node["y"] + dy),
+                arrowstyle="-|>",
+                mutation_scale=14.0,
+                linewidth=2.2,
+                color=color,
+                alpha=0.9,
+                shrinkA=0.0,
+                shrinkB=0.0,
+                zorder=5,
+                clip_on=False,
+            )
         )
     _attack_arrow(
         ax, FancyArrowPatch, fontsize=13.0, mutation_scale=18.0, linewidth=3.0
@@ -1516,10 +1536,19 @@ def main() -> None:
         )
 
         xt_csv = artifacts_dir / f"xt_accumulation_{team_slug(team)}.csv"
+        vectors: Dict[str, Tuple[float, float]] = {}
         if xt_csv.is_file():
+            csv_rows = _read_csv_by_player(xt_csv)
             xt_values = {
                 player: float(row.get("xt_out_total") or 0.0)
-                for player, row in _read_csv_by_player(xt_csv).items()
+                for player, row in csv_rows.items()
+            }
+            vectors = {
+                player: (
+                    float(row.get("prog_dx") or 0.0),
+                    float(row.get("prog_dy") or 0.0),
+                )
+                for player, row in csv_rows.items()
             }
         else:
             if xt_fallback is None:
@@ -1527,10 +1556,13 @@ def main() -> None:
 
                 events = load_event_data(csv_path)
                 xt_fallback = accumulate(events, surface)
-            xt_values = {
-                entry.player: entry.out_total
-                for entry in xt_fallback
-                if entry.team_id == team
+            team_entries = [
+                entry for entry in xt_fallback if entry.team_id == team
+            ]
+            xt_values = {entry.player: entry.out_total for entry in team_entries}
+            vectors = {
+                entry.player: (entry.prog_dx, entry.prog_dy)
+                for entry in team_entries
             }
         draw_player_xt_figure(
             team,
@@ -1538,6 +1570,7 @@ def main() -> None:
             xt_values,
             out_dir / f"player_xt_{team_slug(team)}.png",
             args.dpi,
+            vectors=vectors,
         )
 
     print(f"\nSaved analysis figures to {out_dir}")

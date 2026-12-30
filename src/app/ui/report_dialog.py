@@ -3,13 +3,13 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QGuiApplication
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -37,22 +37,26 @@ from app.report.report_service import (
     ReportPlan,
     blocking_summary,
     copy_named_report,
+    plan_for_focus_teams,
     prepare_report_inputs,
     report_commands,
     report_named_path,
     scan_report_plan,
 )
+from app.ui.event_table import StayOpenCheckableMenu
 from app.ui.responsive import fit_dialog_size, scaled_px
 
 COLOR_OK = "#86efac"
 COLOR_WARN = "#fbbf24"
 COLOR_ERROR = "#f87171"
 FILE_ITEM_KEYS = ("project", "config", "events_csv", "shot_json")
-TEAM_SELECTIONS = (
-    ("Both teams", ("1", "2")),
-    ("Team 1", ("1",)),
-    ("Team 2", ("2",)),
-)
+TEAM_IDS = ("1", "2")
+REPORT_TARGETS = ("both", "1", "2")
+REPORT_TARGET_FOCUS = {
+    "both": ("1", "2"),
+    "1": ("1",),
+    "2": ("2",),
+}
 _PREPARE_PROGRESS = 3.0
 _REPORT_COMMAND_UNITS: dict[str, float] = {}
 
@@ -93,13 +97,21 @@ class ReportRunThread(QThread):
 
     def __init__(
         self,
-        plan: ReportPlan,
+        plans: ReportPlan | Sequence[ReportPlan],
         python_executable: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._plan = plan
-        self._commands = report_commands(plan, python_executable)
+        if isinstance(plans, ReportPlan):
+            self._plans: tuple[ReportPlan, ...] = (plans,)
+        else:
+            self._plans = tuple(plans)
+        self._plan = self._plans[0]
+        self._commands = report_commands(self._plans[0], python_executable)
+        self._extra_commands = [
+            (plan, report_commands(plan, python_executable)) for plan in self._plans[1:]
+        ]
+        self._flat_commands: list[ReportCommand] = []
         self._cancel_event = threading.Event()
         self._process: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
@@ -115,14 +127,20 @@ class ReportRunThread(QThread):
         if process is not None:
             _terminate_process_tree(process)
 
+    def _segments(self) -> list[tuple[ReportPlan, list[ReportCommand]]]:
+        segments = [(self._plans[0], list(self._commands))]
+        for plan, commands in self._extra_commands:
+            segments.append((plan, list(commands)))
+        return segments
+
     def _begin_progress(self) -> None:
-        count = len(self._commands)
+        count = len(self._flat_commands)
         self._command_units = [0.0] * count
         self._ranges = []
         self._progress = 0.0
         self._last_percent = 0
         weights: list[float] = []
-        for index, command in enumerate(self._commands):
+        for index, command in enumerate(self._flat_commands):
             learned = _REPORT_COMMAND_UNITS.get(command.name, 0.0)
             if learned > 0.0:
                 weights.append(learned)
@@ -165,7 +183,7 @@ class ReportRunThread(QThread):
         if index >= len(self._ranges):
             return
         start, end = self._ranges[index]
-        known = _REPORT_COMMAND_UNITS.get(self._commands[index].name, 0.0)
+        known = _REPORT_COMMAND_UNITS.get(self._flat_commands[index].name, 0.0)
         if known > 4.0:
             denominator = max(known, units) + max(2.0, known * 0.02)
         else:
@@ -176,8 +194,8 @@ class ReportRunThread(QThread):
         if index < 0 or index >= len(self._command_units):
             return
         units = self._command_units[index]
-        if units > 0.0 and index < len(self._commands):
-            _REPORT_COMMAND_UNITS[self._commands[index].name] = units
+        if units > 0.0 and index < len(self._flat_commands):
+            _REPORT_COMMAND_UNITS[self._flat_commands[index].name] = units
         if index < len(self._ranges):
             self._emit_progress(self._ranges[index][1])
 
@@ -210,46 +228,7 @@ class ReportRunThread(QThread):
             with self._lock:
                 self._process = None
 
-    def _run_all(self) -> tuple[bool, str]:
-        plan = self._plan
-        root = plan.project_root
-        if root is None:
-            return False, "No project folder is open."
-        environment = {
-            **os.environ,
-            "PYTHONIOENCODING": "utf-8",
-            "PYTHONUNBUFFERED": "1",
-            "FOOTBALL_ROOT": str(root),
-            "FOOTBALL_REPORT_FOCUS_TEAM": ",".join(plan.focus_teams),
-        }
-        if self._cancel_event.is_set():
-            return False, "Report generation cancelled."
-        self._begin_progress()
-        self.stageChanged.emit("Preparing report inputs")
-        try:
-            preparation = prepare_report_inputs(plan)
-        except Exception as exc:
-            return False, f"Report input preparation failed: {exc}"
-        for message in preparation.messages:
-            self.outputLine.emit(message)
-        team_text = ", ".join(f"team{team}" for team in plan.focus_teams)
-        self.outputLine.emit(f"Report teams: {team_text}")
-        self._emit_progress(_PREPARE_PROGRESS)
-        for index, command in enumerate(self._commands):
-            if self._cancel_event.is_set():
-                return False, "Report generation cancelled."
-            self.stageChanged.emit(command.name)
-            printable = " ".join(str(part) for part in command.command)
-            self.outputLine.emit(f"\n$ {printable}")
-            returncode = self._run_command(command, environment, index)
-            if self._cancel_event.is_set():
-                return False, "Report generation cancelled."
-            if returncode != 0:
-                return (
-                    False,
-                    f"{command.name} failed with exit code {returncode}. See the log for details.",
-                )
-            self._finish_command_progress(index)
+    def _plan_result_message(self, plan: ReportPlan) -> tuple[bool, str]:
         if not plan.tex_path.is_file():
             return False, f"Report was not generated: {plan.tex_path} is missing."
         if plan.xelatex_path and not plan.pdf_path.is_file():
@@ -269,6 +248,65 @@ class ReportRunThread(QThread):
         if named_path is not None and named_path != generated_path:
             message += f" — named copy: {named_path}"
         return True, message
+
+    def _run_all(self) -> tuple[bool, str]:
+        plan = self._plan
+        root = plan.project_root
+        if root is None:
+            return False, "No project folder is open."
+        segments = self._segments()
+        self._flat_commands = [command for _plan, commands in segments for command in commands]
+        environment = {
+            **os.environ,
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUNBUFFERED": "1",
+            "FOOTBALL_ROOT": str(root),
+        }
+        if self._cancel_event.is_set():
+            return False, "Report generation cancelled."
+        self._begin_progress()
+        self.stageChanged.emit("Preparing report inputs")
+        try:
+            preparation = prepare_report_inputs(plan)
+        except Exception as exc:
+            return False, f"Report input preparation failed: {exc}"
+        for message in preparation.messages:
+            self.outputLine.emit(message)
+        self._emit_progress(_PREPARE_PROGRESS)
+        messages: list[str] = []
+        command_index = 0
+        for segment_plan, commands in segments:
+            team_text = ", ".join(f"team{team}" for team in segment_plan.focus_teams)
+            self.outputLine.emit(f"Report teams: {team_text}")
+            segment_environment = {
+                **environment,
+                "FOOTBALL_REPORT_FOCUS_TEAM": ",".join(segment_plan.focus_teams),
+            }
+            for command in commands:
+                index = command_index
+                command_index += 1
+                if self._cancel_event.is_set():
+                    return False, "Report generation cancelled."
+                self.stageChanged.emit(command.name)
+                printable = " ".join(str(part) for part in command.command)
+                self.outputLine.emit(f"\n$ {printable}")
+                returncode = self._run_command(command, segment_environment, index)
+                if self._cancel_event.is_set():
+                    return False, "Report generation cancelled."
+                if returncode != 0:
+                    return (
+                        False,
+                        f"{command.name} failed with exit code {returncode}. "
+                        "See the log for details.",
+                    )
+                self._finish_command_progress(index)
+            ok, message = self._plan_result_message(segment_plan)
+            if not ok:
+                return False, message
+            messages.append(message)
+        if len(messages) == 1:
+            return True, messages[0]
+        return True, " | ".join(messages)
 
     def run(self) -> None:
         ok = False
@@ -300,6 +338,7 @@ class ReportDialog(QDialog):
             self.project_root = DEFAULT_REPORT_PROJECT_ROOT
         self._python_executable = python_executable
         self._plan: ReportPlan | None = None
+        self._target_plans: tuple[ReportPlan, ...] = ()
         self._thread: ReportRunThread | None = None
         self._log_is_warning = True
         self._column_widths_cache: list[int] | None = None
@@ -398,11 +437,24 @@ class ReportDialog(QDialog):
         buttons.addWidget(self.cancel_button)
         self.team_label = QLabel("Report teams:", self)
         buttons.addWidget(self.team_label)
-        self.team_combo = QComboBox(self)
-        for label, _teams in TEAM_SELECTIONS:
-            self.team_combo.addItem(label)
-        self.team_combo.currentIndexChanged.connect(self._on_team_selection_changed)
-        buttons.addWidget(self.team_combo)
+        self.team_button = QPushButton(self)
+        self.team_menu = StayOpenCheckableMenu(self)
+        self.team_actions: dict[str, QAction] = {}
+        for target in REPORT_TARGETS:
+            label = "Both teams" if target == "both" else f"Team {target}"
+            action = QAction(label, self.team_menu)
+            action.setCheckable(True)
+            action.setChecked(target == "both")
+            action.toggled.connect(
+                lambda checked, target=target: self._on_target_action_toggled(target, checked)
+            )
+            self.team_menu.addAction(action)
+            self.team_actions[target] = action
+        self.team_button.setMenu(self.team_menu)
+        self._selected_targets: set[str] = {"both"}
+        self._team_names: dict[str, str] = {}
+        self._update_team_button_text()
+        buttons.addWidget(self.team_button)
         self.generate_button = QPushButton("Generate Report", self)
         self.generate_button.setDefault(True)
         self.generate_button.clicked.connect(self.start_generation)
@@ -415,6 +467,10 @@ class ReportDialog(QDialog):
     @property
     def plan(self) -> ReportPlan | None:
         return self._plan
+
+    @property
+    def plans(self) -> tuple[ReportPlan, ...]:
+        return self._target_plans
 
     def is_running(self) -> bool:
         thread = self._thread
@@ -452,19 +508,81 @@ class ReportDialog(QDialog):
             self.set_project_root(selected)
 
     @property
-    def selected_focus_teams(self) -> tuple[str, ...]:
-        index = self.team_combo.currentIndex()
-        if 0 <= index < len(TEAM_SELECTIONS):
-            return TEAM_SELECTIONS[index][1]
-        return TEAM_SELECTIONS[0][1]
+    def selected_targets(self) -> tuple[str, ...]:
+        selected = tuple(target for target in REPORT_TARGETS if target in self._selected_targets)
+        return selected or ("both",)
 
-    @Slot()
-    def _on_team_selection_changed(self, _index: int) -> None:
-        if not self.is_running() and self._plan is not None:
+    @property
+    def selected_focus_teams(self) -> tuple[str, ...]:
+        teams: list[str] = []
+        for target in self.selected_targets:
+            for team_id in REPORT_TARGET_FOCUS[target]:
+                if team_id not in teams:
+                    teams.append(team_id)
+        return tuple(teams) or TEAM_IDS
+
+    def _team_label_text(self, team_id: str) -> str:
+        return self._team_names.get(team_id) or f"Team {team_id}"
+
+    def _target_label_text(self, target: str) -> str:
+        if target == "both":
+            return "Both teams"
+        return self._team_label_text(target)
+
+    def _update_team_button_text(self) -> None:
+        labels = [self._target_label_text(target) for target in self.selected_targets]
+        self.team_button.setText(", ".join(labels))
+        for target, action in self.team_actions.items():
+            action.setText(self._target_label_text(target))
+
+    def _sync_team_actions(self) -> None:
+        for target, action in self.team_actions.items():
+            action.blockSignals(True)
+            action.setChecked(target in self._selected_targets)
+            action.blockSignals(False)
+
+    def set_selected_targets(self, targets: Sequence[str]) -> None:
+        cleaned = {
+            str(target).strip() for target in targets if str(target).strip() in REPORT_TARGETS
+        }
+        if not cleaned:
+            cleaned = {"both"}
+        changed = cleaned != self._selected_targets
+        self._selected_targets = cleaned
+        self._sync_team_actions()
+        self._update_team_button_text()
+        if changed and not self.is_running() and self._plan is not None:
             self.refresh()
+
+    def _on_target_action_toggled(self, target: str, checked: bool) -> None:
+        updated = set(self._selected_targets)
+        if checked:
+            updated.add(target)
+        else:
+            updated.discard(target)
+        if not updated:
+            self._sync_team_actions()
+            return
+        changed = updated != self._selected_targets
+        self._selected_targets = updated
+        self._sync_team_actions()
+        self._update_team_button_text()
+        if changed and not self.is_running() and self._plan is not None:
+            self.refresh()
+
+    def _build_target_plans(self, plan: ReportPlan) -> tuple[ReportPlan, ...]:
+        plans: list[ReportPlan] = []
+        for target in self.selected_targets:
+            focus = REPORT_TARGET_FOCUS[target]
+            if tuple(plan.focus_teams) == focus:
+                plans.append(plan)
+            else:
+                plans.append(plan_for_focus_teams(plan, focus))
+        return tuple(plans)
 
     def _reset_check_state(self) -> None:
         self._plan = None
+        self._target_plans = ()
         self.requirements_table.setRowCount(0)
         self.requirements_table.setVisible(False)
         self.log_view.clear()
@@ -496,11 +614,11 @@ class ReportDialog(QDialog):
 
     def _apply_plan(self, plan: ReportPlan, preserve_log: bool = False) -> None:
         self._plan = plan
+        self._target_plans = self._build_target_plans(plan)
         self.requirements_table.setVisible(True)
         names = dict(plan.team_names)
-        self.team_combo.setItemText(0, "Both teams")
-        self.team_combo.setItemText(1, names.get("1") or "Team 1")
-        self.team_combo.setItemText(2, names.get("2") or "Team 2")
+        self._team_names = {team_id: names.get(team_id, "") for team_id in TEAM_IDS}
+        self._update_team_button_text()
         if not plan.ready:
             if not preserve_log:
                 self.log_view.setPlainText(blocking_summary(plan))
@@ -539,19 +657,20 @@ class ReportDialog(QDialog):
             self.requirements_table.setItem(row, 2, path_item)
         self._fit_table_width()
 
-        team_dir = plan.team_report_dir
         output_dir = plan.report_output_dir
         existing: list[str] = []
-        candidates = [
-            report_named_path(plan, ".pdf"),
-            report_named_path(plan, ".tex"),
-            team_dir / REPORT_TEX_NAME,
-            team_dir / REPORT_PDF_NAME,
-            team_dir / REPORT_ZIP_NAME,
-        ]
-        for candidate in candidates:
-            if candidate.is_file() and candidate.name not in existing:
-                existing.append(candidate.name)
+        for target_plan in self._target_plans or (plan,):
+            team_dir = target_plan.team_report_dir
+            candidates = [
+                report_named_path(target_plan, ".pdf"),
+                report_named_path(target_plan, ".tex"),
+                team_dir / REPORT_TEX_NAME,
+                team_dir / REPORT_PDF_NAME,
+                team_dir / REPORT_ZIP_NAME,
+            ]
+            for candidate in candidates:
+                if candidate.is_file() and candidate.name not in existing:
+                    existing.append(candidate.name)
         output_text = f"Report folder: {output_dir}"
         if existing:
             output_text += f" — existing: {', '.join(existing)}"
@@ -565,7 +684,7 @@ class ReportDialog(QDialog):
             plan.project_root is not None and output_dir.is_dir() and not self.is_running()
         )
         self.open_pdf_button.setEnabled(
-            self._team_pdf_path(plan) is not None and not self.is_running()
+            self._selected_pdf_path() is not None and not self.is_running()
         )
         if plan.ready:
             self._set_status("Ready to generate the report.", COLOR_OK)
@@ -664,7 +783,7 @@ class ReportDialog(QDialog):
         ready = plan is not None and plan.ready
         self.generate_button.setEnabled(ready and not running)
         self.refresh_button.setEnabled(not running)
-        self.team_combo.setEnabled(not running)
+        self.team_button.setEnabled(not running)
         self.project_folder_edit.setEnabled(not running)
         self.browse_button.setEnabled(not running)
         self.close_button.setEnabled(not running)
@@ -681,7 +800,7 @@ class ReportDialog(QDialog):
             not running and plan is not None and plan.report_output_dir.is_dir()
         )
         self.open_pdf_button.setEnabled(
-            not running and plan is not None and self._team_pdf_path(plan) is not None
+            not running and plan is not None and self._selected_pdf_path() is not None
         )
 
     @Slot()
@@ -705,7 +824,7 @@ class ReportDialog(QDialog):
         self._log_is_warning = False
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        thread = ReportRunThread(plan, self._python_executable, self)
+        thread = ReportRunThread(self._target_plans or (plan,), self._python_executable, self)
         thread.outputLine.connect(self._on_output_line)
         thread.stageChanged.connect(self._on_stage_changed)
         thread.progressChanged.connect(self._on_progress_changed)
@@ -750,6 +869,14 @@ class ReportDialog(QDialog):
                 return candidate
         return None
 
+    def _selected_pdf_path(self) -> Path | None:
+        plans = self._target_plans or ((self._plan,) if self._plan is not None else ())
+        for plan in plans:
+            pdf_path = self._team_pdf_path(plan)
+            if pdf_path is not None:
+                return pdf_path
+        return None
+
     def _open_report_folder(self) -> None:
         plan = self._plan
         if plan is None or not plan.report_output_dir.is_dir():
@@ -757,10 +884,7 @@ class ReportDialog(QDialog):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(plan.report_output_dir)))
 
     def _open_pdf(self) -> None:
-        plan = self._plan
-        if plan is None:
-            return
-        pdf_path = self._team_pdf_path(plan)
+        pdf_path = self._selected_pdf_path()
         if pdf_path is None:
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf_path)))

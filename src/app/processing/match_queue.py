@@ -317,8 +317,8 @@ def is_match_folder_completed(match: MatchFolder, *, report_ready: bool | None =
         report_ready = match_report_ready(match)
     if report_ready:
         return True
-    if is_match_fully_processed(match.path):
-        return True
+    if manifest_progress_counts(match.path) is not None:
+        return is_match_fully_processed(match.path)
     return _canonical_annotations_complete(match.path)
 
 

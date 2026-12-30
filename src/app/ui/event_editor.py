@@ -78,6 +78,11 @@ _SOURCE_TEXT = {
     "derived": "derived",
 }
 _COORDINATE_WIDTH_SAMPLE = "105.123456"
+EDITOR_CYCLE_KEYS = {
+    Qt.Key.Key_Z: "event_type",
+    Qt.Key.Key_X: "team",
+    Qt.Key.Key_C: "score",
+}
 
 
 class _ClickOnlyComboBox(QComboBox):
@@ -1238,6 +1243,32 @@ class EventEditorWidget(QWidget):
     def request_save(self) -> None:
         if self.save_button.isEnabled():
             self._on_save_clicked()
+
+    def cycle_event_type(self) -> bool:
+        combo = self.event_type_combo
+        if self._busy or not self._project_enabled or not combo.isEnabled():
+            return False
+        if combo.count() < 2:
+            return False
+        combo.setCurrentIndex((combo.currentIndex() + 1) % combo.count())
+        return True
+
+    def cycle_field_value(self, name: str) -> bool:
+        if self._busy or not self._project_enabled:
+            return False
+        widget = self._field_widgets.get(name)
+        if not isinstance(widget, QComboBox) or not widget.isEnabled():
+            return False
+        indices = [index for index in range(widget.count()) if widget.itemData(index) is not None]
+        if len(indices) < 2:
+            return False
+        current = widget.currentIndex()
+        if current in indices:
+            next_index = indices[(indices.index(current) + 1) % len(indices)]
+        else:
+            next_index = indices[0]
+        widget.setCurrentIndex(next_index)
+        return True
 
     def _can_delete_current(self) -> bool:
         return (

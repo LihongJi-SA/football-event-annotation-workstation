@@ -42,6 +42,14 @@ diagonal where the two are equal, as ``xt_in_vs_xt_out_<team>.png``. Here and
 in the file names, ``<team>`` is the name configured in the ``team_names``
 section of ``input/config.json`` (``team<id>`` when it has none).
 
+The §3.4 scatter figures aggregate all collected matches of the same team:
+sibling match folders named ``第N轮-home-away`` under the match root's parent
+that have a non-empty event CSV and include the team are accumulated with the
+same pooled surface and summed per player; matches/opponents are matched by
+the folder team tokens, and history CSVs are xG-scored from their own
+``input/shots/shot.json`` (or a fresh existing scored CSV) when available.
+The written tables and per-match printout stay limited to the current match.
+
 Every coordinate is in the model's attack-right 0-100 frame (the adapter
 rotates each team so it attacks toward x=100). The surface is fitted from the
 same CSV (both teams pooled) unless ``--surface`` points at a saved one;
@@ -56,10 +64,16 @@ printed to the terminal with both xT views.
 
 import argparse
 import csv
+import json
+import math
+import os
+import re
+import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 _SRC_DIR = Path(__file__).resolve().parents[1]
 if str(_SRC_DIR) not in sys.path:
@@ -75,7 +89,13 @@ import numpy as np
 
 from PitchData import pitch_graph
 from config import EPOCHS, report_focus_teams, team_label, team_slug
-from csv_adapter import find_event_csv, load_event_data, load_xthreat_events
+from csv_adapter import (
+    PITCH_LENGTH_M,
+    PITCH_WIDTH_M,
+    find_event_csv,
+    load_event_data,
+    load_xthreat_events,
+)
 from data_type import PlayerCoordinate
 from i18n import tr
 from visualization import (
@@ -116,6 +136,27 @@ class PlayerXT:
     xt_received: float = 0.0
     xt_pass: float = 0.0
     xt_dribble: float = 0.0
+    prog_dx_sum: float = 0.0
+    prog_dy_sum: float = 0.0
+    prog_count: int = 0
+
+    @property
+    def prog_dx(self) -> float:
+        """Mean x displacement of successful passes and dribbles, in metres."""
+        return self.prog_dx_sum / self.prog_count if self.prog_count else 0.0
+
+    @property
+    def prog_dy(self) -> float:
+        """Mean y displacement of successful passes and dribbles, in metres."""
+        return self.prog_dy_sum / self.prog_count if self.prog_count else 0.0
+
+    @property
+    def prog_distance(self) -> float:
+        """Magnitude of the mean progression vector, signed forward/backward."""
+        magnitude = math.hypot(self.prog_dx, self.prog_dy)
+        if magnitude <= 1e-12:
+            return 0.0
+        return magnitude if self.prog_dx >= 0.0 else -magnitude
 
     @property
     def total(self) -> float:
@@ -207,6 +248,14 @@ def accumulate(events, surface: np.ndarray) -> List[PlayerXT]:
         passer = row(pass_event.team_id, pass_event.origin_player)
         passer.passed += 1
         passer.xt_pass += gain
+        if pass_event.successful:
+            passer.prog_dx_sum += (
+                pass_event.destination_pos_x - pass_event.origin_pos_x
+            ) / 100.0 * PITCH_LENGTH_M
+            passer.prog_dy_sum += (
+                pass_event.destination_pos_y - pass_event.origin_pos_y
+            ) / 100.0 * PITCH_WIDTH_M
+            passer.prog_count += 1
 
     for dribble in events.dribbles:
         entry = row(dribble.team_id, dribble.player)
@@ -218,6 +267,14 @@ def accumulate(events, surface: np.ndarray) -> List[PlayerXT]:
             dribble.destination_pos_x,
             dribble.destination_pos_y,
         )
+        if dribble.successful:
+            entry.prog_dx_sum += (
+                dribble.destination_pos_x - dribble.origin_pos_x
+            ) / 100.0 * PITCH_LENGTH_M
+            entry.prog_dy_sum += (
+                dribble.destination_pos_y - dribble.origin_pos_y
+            ) / 100.0 * PITCH_WIDTH_M
+            entry.prog_count += 1
 
     for shot in events.shots:
         entry = row(shot.team_id, shot.player)
@@ -278,6 +335,307 @@ def _load_surface(path: Path) -> np.ndarray:
     return surface
 
 
+MATCH_FOLDER_PATTERN = re.compile(
+    r"^第(?P<round>\d+)轮-(?P<team1>[^-=]+)-(?P<team2>[^-=]+?)(?:=(?P<suffix>[01]))?$"
+)
+
+
+@dataclass(frozen=True)
+class HistoryMatch:
+    """Another collected match of the same team in the match library."""
+
+    root: Path
+    team_id: str
+    events_csv: Path
+
+
+def _sanitize_name(name: str) -> str:
+    invalid = set('<>:"/\\|?*')
+    cleaned = "".join(
+        "_" if ch in invalid or ord(ch) < 32 else ch for ch in name
+    ).strip()
+    cleaned = cleaned.rstrip(". ")
+    return cleaned or "project"
+
+
+def _folder_team_names(name: str) -> Dict[str, str]:
+    match = MATCH_FOLDER_PATTERN.fullmatch(name)
+    if match is None:
+        return {}
+    team1 = match.group("team1").strip()
+    team2 = match.group("team2").strip()
+    names: Dict[str, str] = {}
+    if team1:
+        names["1"] = team1
+    if team2:
+        names["2"] = team2
+    return names
+
+
+def _config_team_names(root: Path) -> Dict[str, str]:
+    for parts in (("data", "config.json"), ("config.json",), ("input", "config.json")):
+        path = root.joinpath(*parts)
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        section = data.get("team_names")
+        if not isinstance(section, dict):
+            return {}
+        names: Dict[str, str] = {}
+        for key, value in section.items():
+            team_id = str(key).strip()
+            if team_id and isinstance(value, str) and value.strip():
+                names[team_id] = value.strip()
+        return names
+    return {}
+
+
+def match_team_names(root: Path) -> Dict[str, str]:
+    """Team id -> name for a match folder: folder tokens first, config fallback."""
+    root = Path(root)
+    names = _folder_team_names(root.name)
+    if names:
+        fallback = _config_team_names(root)
+        for team_id in ("1", "2"):
+            names.setdefault(team_id, fallback.get(team_id, ""))
+        return {team_id: name for team_id, name in names.items() if name}
+    return _config_team_names(root)
+
+
+def _event_csv_for_root(root: Path) -> Optional[Path]:
+    events_dir = root / "input" / "events"
+    candidates: List[Path] = []
+    if events_dir.is_dir():
+        candidates = [
+            path
+            for path in events_dir.iterdir()
+            if path.is_file() and path.suffix.lower() == ".csv"
+        ]
+    elif root.is_dir():
+        candidates = [
+            path
+            for path in root.iterdir()
+            if path.is_file() and path.suffix.lower() == ".csv"
+        ]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        chosen = candidates[0]
+    else:
+        canonical = [
+            path
+            for path in candidates
+            if path.name == f"{_sanitize_name(root.name)}-event-data.csv"
+        ]
+        if canonical:
+            chosen = canonical[0]
+        else:
+            chosen = max(
+                candidates,
+                key=lambda path: (path.stat().st_mtime_ns, path.name),
+            )
+    try:
+        if chosen.stat().st_size == 0:
+            return None
+        with chosen.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            header = next(reader, None)
+            if header is None:
+                return None
+            if not any(any(cell.strip() for cell in row) for row in reader):
+                return None
+    except (OSError, UnicodeDecodeError, csv.Error):
+        return None
+    return chosen.resolve()
+
+
+def history_matches(root: Path, team_id: str) -> List[HistoryMatch]:
+    """Collected match folders in the library (root's parent) for one team.
+
+    Match folders follow the library naming convention (``第N轮-home-away``);
+    folders without a collected event CSV are skipped, and the current root is
+    excluded because its CSV is already the primary input.
+    """
+    root = Path(root).resolve()
+    current_name = match_team_names(root).get(str(team_id))
+    if not current_name:
+        return []
+    parent = root.parent
+    if not parent.is_dir():
+        return []
+    try:
+        entries = sorted(parent.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return []
+    found: Dict[str, HistoryMatch] = {}
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        try:
+            if entry.resolve() == root:
+                continue
+        except OSError:
+            continue
+        if MATCH_FOLDER_PATTERN.fullmatch(entry.name) is None:
+            continue
+        names = match_team_names(entry)
+        sibling_team = next(
+            (tid for tid in ("1", "2") if names.get(tid) == current_name),
+            None,
+        )
+        if sibling_team is None:
+            continue
+        csv_path = _event_csv_for_root(entry)
+        if csv_path is None:
+            continue
+        found[entry.name] = HistoryMatch(entry.resolve(), sibling_team, csv_path)
+    return [found[name] for name in sorted(found)]
+
+
+def _run_xg_scoring(
+    root: Path,
+    shots_path: Path,
+    events_path: Path,
+    output_path: Path,
+) -> bool:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "apply_xg_scores.py"
+    if not script.is_file():
+        return False
+    environment = {
+        **os.environ,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUNBUFFERED": "1",
+    }
+    kwargs: Dict[str, object] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = int(
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        ) | int(getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--root",
+                str(root),
+                "--shots",
+                str(shots_path),
+                "--events",
+                str(events_path),
+                "--output",
+                str(output_path),
+            ],
+            capture_output=True,
+            env=environment,
+            **kwargs,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0 and output_path.is_file()
+
+
+def _history_scored_csv(
+    match: HistoryMatch,
+    temp_dir: Path,
+    index: int,
+) -> Path:
+    events_path = match.events_csv
+    shots_path = match.root / "input" / "shots" / "shot.json"
+    existing = match.root / "output" / f"{events_path.stem}-with-xg.csv"
+    newest_input = events_path.stat().st_mtime_ns
+    if shots_path.is_file():
+        newest_input = max(newest_input, shots_path.stat().st_mtime_ns)
+    if existing.is_file() and existing.stat().st_mtime_ns >= newest_input:
+        return existing
+    if shots_path.is_file() and shots_path.stat().st_size > 0:
+        target = temp_dir / (
+            f"history_{index}_{_sanitize_name(match.root.name)}-with-xg.csv"
+        )
+        if _run_xg_scoring(match.root, shots_path, events_path, target):
+            return target
+    if existing.is_file():
+        return existing
+    return events_path
+
+
+def _merge_rows(target: PlayerXT, source: PlayerXT) -> None:
+    target.received += source.received
+    target.passed += source.passed
+    target.pass_success += source.pass_success
+    target.pass_total += source.pass_total
+    target.dribbles += source.dribbles
+    target.dribble_success += source.dribble_success
+    target.dribble_total += source.dribble_total
+    target.shots += source.shots
+    target.goals += source.goals
+    target.penalties += source.penalties
+    target.xg += source.xg
+    target.xg_penalty += source.xg_penalty
+    target.xt_received += source.xt_received
+    target.xt_pass += source.xt_pass
+    target.xt_dribble += source.xt_dribble
+    target.prog_dx_sum += source.prog_dx_sum
+    target.prog_dy_sum += source.prog_dy_sum
+    target.prog_count += source.prog_count
+
+
+def aggregate_history_rows(
+    team_id: str,
+    current_rows: Sequence[PlayerXT],
+    matches: Sequence[HistoryMatch],
+    surface: np.ndarray,
+    temp_dir: Path,
+) -> List[PlayerXT]:
+    """Sum one team's per-player totals over the current and collected matches.
+
+    Only the team's own rows from each history match are added; opponent rows
+    are ignored, so the scatter figures compare the same squad across matches.
+    """
+    merged: Dict[str, PlayerXT] = {}
+
+    def add(entry: PlayerXT) -> None:
+        existing = merged.get(entry.player)
+        if existing is None:
+            existing = PlayerXT(team_id=team_id, player=entry.player)
+            merged[entry.player] = existing
+        _merge_rows(existing, entry)
+
+    for entry in current_rows:
+        if entry.team_id == team_id:
+            add(entry)
+    for index, match in enumerate(matches):
+        scored_path = _history_scored_csv(match, temp_dir, index)
+        try:
+            events = load_event_data(scored_path)
+        except (OSError, ValueError) as exc:
+            print(f"  skipped history match {match.root.name}: {exc}")
+            continue
+        match_rows = accumulate(events, surface)
+        team_rows = [
+            entry for entry in match_rows if entry.team_id == match.team_id
+        ]
+        for entry in team_rows:
+            add(entry)
+        print(
+            f"  history match {match.root.name}: team {match.team_id}, "
+            f"{len(team_rows)} player row(s), CSV {scored_path}"
+        )
+    return sorted(
+        merged.values(),
+        key=lambda entry: (
+            -entry.out_total,
+            -entry.xg,
+            -(entry.passed + entry.dribbles),
+            entry.player,
+        ),
+    )
+
+
 def _save(rows: Sequence[PlayerXT], path: Path) -> List[Path]:
     """Write one CSV per team, named ``<stem>_<team><suffix>`` next to ``path``.
 
@@ -317,6 +675,9 @@ def _save(rows: Sequence[PlayerXT], path: Path) -> List[Path]:
                     "xt_pass",
                     "xt_dribble",
                     "xt_out_total",
+                    "prog_dx",
+                    "prog_dy",
+                    "prog_distance",
                 ]
             )
             for entry in team_rows:
@@ -341,6 +702,9 @@ def _save(rows: Sequence[PlayerXT], path: Path) -> List[Path]:
                         f"{xt_pass:.6f}",
                         f"{xt_dribble:.6f}",
                         f"{xt_pass + xt_dribble:.6f}",
+                        f"{entry.prog_dx:.6f}",
+                        f"{entry.prog_dy:.6f}",
+                        f"{entry.prog_distance:.6f}",
                     ]
                 )
         written.append(team_path)
@@ -510,60 +874,74 @@ def main() -> None:
             if args.figure_dir is not None
             else workspace.path("output", "match_stats")
         )
-        for raw_team in args.figure_team:
-            team = str(raw_team).strip()
-            team_rows = [entry for entry in rows if entry.team_id == team]
-            if not team_rows:
-                raise SystemExit(f"No rows for team {team!r} in the list.")
-            color = TEAM_COLORS.get(team, "#2f6db3")
-            if args.figure_type in ("in-out", "all"):
-                figure_path = (
-                    figure_dir / f"xt_in_vs_xt_out_{team_slug(team)}.png"
-                )
-                drew = draw_xt_in_out_scatter(
-                    [
-                        (entry.player, entry.total, entry.out_total)
-                        for entry in team_rows
-                        if entry.total > 1e-12 or entry.out_total > 1e-12
-                    ],
-                    figure_path,
-                    {"dpi": 150},
-                    color=color,
-                    title="",
-                )
-                if drew:
-                    print(f"Saved figure: {figure_path}")
-            if args.figure_type in ("xg", "all"):
-                side = args.figure_side
-                y_value = (
-                    (lambda entry: entry.total)
-                    if side == "in"
-                    else (lambda entry: entry.out_total)
-                )
-                y_label = (
-                    tr("累计接球预期威胁（队友传球）",
-                       "Cumulative xT in (teammate passes)")
-                    if side == "in"
-                    else tr("累计出球预期威胁（传球 + 带球）",
-                            "Cumulative xT out (passes + dribbles)")
-                )
-                figure_path = (
-                    figure_dir / f"xg_vs_xt_{side}_{team_slug(team)}.png"
-                )
-                drew = draw_xg_xt_scatter(
-                    [
-                        (entry.player, entry.xg, y_value(entry), entry.xg_penalty)
-                        for entry in team_rows
-                        if y_value(entry) > 1e-12
-                    ],
-                    figure_path,
-                    {"dpi": 150},
-                    color=color,
-                    title="",
-                    y_label=y_label,
-                )
-                if drew:
-                    print(f"Saved figure: {figure_path}")
+        with tempfile.TemporaryDirectory(prefix="xt_history_") as tmp:
+            temp_dir = Path(tmp)
+            for raw_team in args.figure_team:
+                team = str(raw_team).strip()
+                team_rows = [entry for entry in rows if entry.team_id == team]
+                if not team_rows:
+                    raise SystemExit(f"No rows for team {team!r} in the list.")
+                history = history_matches(workspace.root(), team)
+                figure_rows = team_rows
+                if history:
+                    names = ", ".join(match.root.name for match in history)
+                    print(
+                        f"\nSection 3.4 history for {team_label(team)}: "
+                        f"aggregating {len(history)} other collected match(es): "
+                        f"{names}"
+                    )
+                    figure_rows = aggregate_history_rows(
+                        team, rows, history, surface, temp_dir
+                    )
+                color = TEAM_COLORS.get(team, "#2f6db3")
+                if args.figure_type in ("in-out", "all"):
+                    figure_path = (
+                        figure_dir / f"xt_in_vs_xt_out_{team_slug(team)}.png"
+                    )
+                    drew = draw_xt_in_out_scatter(
+                        [
+                            (entry.player, entry.total, entry.out_total)
+                            for entry in figure_rows
+                            if entry.total > 1e-12 or entry.out_total > 1e-12
+                        ],
+                        figure_path,
+                        {"dpi": 150},
+                        color=color,
+                        title="",
+                    )
+                    if drew:
+                        print(f"Saved figure: {figure_path}")
+                if args.figure_type in ("xg", "all"):
+                    side = args.figure_side
+                    y_value = (
+                        (lambda entry: entry.total)
+                        if side == "in"
+                        else (lambda entry: entry.out_total)
+                    )
+                    y_label = (
+                        tr("累计接球预期威胁（队友传球）",
+                           "Cumulative xT in (teammate passes)")
+                        if side == "in"
+                        else tr("累计出球预期威胁（传球 + 带球）",
+                                "Cumulative xT out (passes + dribbles)")
+                    )
+                    figure_path = (
+                        figure_dir / f"xg_vs_xt_{side}_{team_slug(team)}.png"
+                    )
+                    drew = draw_xg_xt_scatter(
+                        [
+                            (entry.player, entry.xg, y_value(entry), entry.xg_penalty)
+                            for entry in figure_rows
+                            if y_value(entry) > 1e-12
+                        ],
+                        figure_path,
+                        {"dpi": 150},
+                        color=color,
+                        title="",
+                        y_label=y_label,
+                    )
+                    if drew:
+                        print(f"Saved figure: {figure_path}")
 
 
 if __name__ == "__main__":

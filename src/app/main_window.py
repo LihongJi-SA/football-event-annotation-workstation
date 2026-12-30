@@ -132,7 +132,7 @@ from app.ui.autosave_dialog import (
 )
 from app.ui.config_dialog import ConfigDialog
 from app.ui.detection_overlay import DetectionOverlayWidget
-from app.ui.event_editor import EventEditorWidget, VideoFrameContext
+from app.ui.event_editor import EDITOR_CYCLE_KEYS, EventEditorWidget, VideoFrameContext
 from app.ui.event_table import EventTableWidget, StayOpenCheckableMenu
 from app.ui.formation_panel import FormationPanel
 from app.ui.history_dialog import HistoryDialog
@@ -4933,6 +4933,8 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
             if event.key() == Qt.Key.Key_Escape and self._handle_escape_key(event, watched):
                 return True
+            if self._handle_editor_cycle_key(event, watched):
+                return True
         if event.type() != QEvent.Type.KeyPress or self._metadata is None:
             return super().eventFilter(watched, event)
         if not isinstance(event, QKeyEvent):
@@ -4967,6 +4969,46 @@ class MainWindow(QMainWindow):
                 self._sync_editor_to_video_context()
             return True
         return super().eventFilter(watched, event)
+
+    def _handle_editor_cycle_key(self, event: QKeyEvent, watched: QObject) -> bool:
+        target = EDITOR_CYCLE_KEYS.get(Qt.Key(event.key()))
+        if target is None:
+            return False
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if modifiers != Qt.KeyboardModifier.NoModifier:
+            return False
+        if not self._editor_cycle_shortcut_allowed(watched):
+            return False
+        if target == "event_type":
+            self.event_editor.cycle_event_type()
+        else:
+            self.event_editor.cycle_field_value(target)
+        return True
+
+    def _editor_cycle_shortcut_allowed(self, watched: QObject) -> bool:
+        if self._closing or not self.isVisible():
+            return False
+        if QApplication.activePopupWidget() is not None:
+            return False
+        active = QApplication.activeWindow()
+        if active is not None and active is not self:
+            return False
+        editor = self.event_editor
+        if not editor.isVisible() or not editor.is_project_enabled() or editor.is_busy():
+            return False
+        focus = QApplication.focusWidget()
+        widget: QWidget | None = None
+        if isinstance(focus, QWidget):
+            if focus.window() is not self:
+                return False
+            widget = focus
+        elif isinstance(watched, QWidget) and watched.window() is self:
+            widget = watched
+        if widget is None:
+            return False
+        if self.event_table.state() == QAbstractItemView.State.EditingState:
+            return False
+        return True
 
     def _handle_escape_key(self, event: QKeyEvent, watched: QObject) -> bool:
         modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
